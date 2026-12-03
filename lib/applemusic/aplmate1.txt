@@ -312,6 +312,11 @@ local function decide(snap, m, team)
 		}
 		local P = PRESETS[S.Think] or PRESETS.Medium
 		local BUDGET = P.budget
+		-- ===== RISK / POSITION KNOBS (tune here) =====
+		local EIGHT_TRICK_MIN_STAB = 70 -- bank/kick/combo on the 8 must survive BOTH angle margins. 35 = old (risky), 70 = safe. Direct 8 pots keep the old 35.
+		local POS_MULS = {1, 1.2, 1.45, 1.75} -- power multipliers tried per pot to find the best cue-ball stop (8-ball itself only uses 1 / 1.15)
+		local REFINE_TOP = 3 -- how many verified pots get spin/power position refinement (old code: only the single best)
+		local LEAVE8_BONUS, LEAVE8_PENALTY = 60, -90 -- reward / punish a leave by whether the last ball (8) is verified pottable by the sim
 		local function yieldBudget()
 			if os.clock() - sliceStart >= 0.008 then
 				task.wait()
@@ -364,8 +369,14 @@ local function decide(snap, m, team)
 			-- extra margin on the other side / on power only adds score, so the most robust winning shot is preferred
 			-- but a verified winning shot is never traded for a slow safety.
 			if isEightOnly or targetBall == 8 then
-				if stab < 35 then return nil end
+				local directPot = (kind == "make" or kind == "eight")
+				if stab < (directPot and 35 or EIGHT_TRICK_MIN_STAB) then return nil end
 				if stab >= 70 then stab += 40 end
+				-- wider angle margin only ADDS score: the sturdiest 8-ball line wins instead of the first one that works
+				if directPot then
+					if isGoodSim(simAt(ang + 0.006, pw, sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 15 end
+					if isGoodSim(simAt(ang - 0.006, pw, sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 15 end
+				end
 				if isGoodSim(simAt(ang, math.clamp(pw * 0.94, minP, 1), sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 20 end
 				if isGoodSim(simAt(ang, math.clamp(pw * 1.06, minP, 1), sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 20 end
 			else
@@ -376,7 +387,9 @@ local function decide(snap, m, team)
 			local multiBonus = math.max(0, #(sim.pockets or {}) - 1) * 25
 			local posScore = scoreNextPosition(view, sim)
 			local total = (baseBonus or 0) + stab + multiBonus + posScore
+			if isEightOnly or targetBall == 8 then total -= pw * 25 end -- softer 8-ball shot = less chance the cue ball follows it into the pocket
 			return {
+				sim = sim,
 				kind = (sim.winner == view.team and "eight") or kind,
 				angle = ang,
 				power = pw,
@@ -393,9 +406,11 @@ local function decide(snap, m, team)
 		local hl, hw = geom.halfLength - R, geom.halfWidth - R
 		local bestShot = nil
 		local verifiedCount = 0
+		local pool = {}
 		local function consider(shot)
 			if shot then
 				verifiedCount += 1
+				pool[#pool + 1] = shot
 				if not bestShot or shot.score > bestShot.score then
 					bestShot = shot
 				end
@@ -405,9 +420,9 @@ local function decide(snap, m, team)
 		-- RE-AIMED with the game's own sim (spin shifts the pot line), must still pot with margin, and is only taken when it
 		-- leaves a clearly better next shot than the plain shot. Set PRO_SPIN = false to turn it off.
 		local PRO_SPIN = P.spin
-		local function refineSpin(base)
+		local function refineSpin(base, frac)
 			if not PRO_SPIN or not base or S.Freestyle or base.ball == nil or (base.score or 0) >= 10000 or os.clock() > T0 + 0.85 * BUDGET then return base end
-			local tEnd = math.min(os.clock() + 0.3 * BUDGET, T0 + BUDGET)
+			local tEnd = math.min(os.clock() + (frac or 0.3) * BUDGET, T0 + BUDGET)
 			local best = base
 			local spins = {
 				{x = 0, y = 0}, {x = 0, y = -0.45}, {x = 0, y = -0.78},
@@ -434,7 +449,7 @@ local function decide(snap, m, team)
 							local mid = bs + (bl - 1) / 2
 							local res = evaluatePot(base.angle + mid * STEP, pw, sp, base.called, base.cueX, base.cueY, base.ball, base.kind, base.bonus or 0)
 							-- must keep real margin AND be clearly better (+12) than what we already have
-							if res and res.stab >= 35 and res.score > best.score + 12 then best = res end
+							if res and res.stab >= 35 and res.score > best.score + 6 then best = res end
 						end
 					end
 				end
@@ -626,25 +641,26 @@ local function decide(snap, m, team)
 		end
 		-- 2. Direct calibrated candidates from ShotFinder.pots (yields every 4ms -> zero FPS drop!)
 		local testedPairs = {}
-		local cands = M.SF.pots(view, 8, defaultCueX, defaultCueY, yieldBudget) or {}
+		local cands = M.SF.pots(view, math.max(8, math.floor(P.cand / 3)), defaultCueX, defaultCueY, yieldBudget) or {}
 		for _, c in ipairs(cands) do
 			local called = lockedCalled or c.called
 			if not (isEightOnly and lockedCalled ~= nil and c.called ~= nil and c.called ~= lockedCalled) then
 				testedPairs[tostring(c.ball) .. ":" .. tostring(c.pocket or c.called)] = true
 				local baseP = math.clamp(tonumber(c.power) or 0.55, minP, 1)
-				local found = nil
-				for _, pMul in ipairs({1, 1.15}) do
+				local muls = isEightOnly and {1, 1.15} or POS_MULS
+				local seenPw = {}
+				for _, pMul in ipairs(muls) do
 					local pw = math.clamp(baseP * pMul, minP, 1)
-					for _, off in ipairs({0, 0.003, -0.003}) do
-						local res = evaluatePot(c.angle + off, pw, nil, called, defaultCueX, defaultCueY, c.ball, isEightOnly and "eight" or "make", (tonumber(c.score) or 0) * 0.4)
-						if res then
-							found = res
-							break
+					local key = math.floor(pw * 100)
+					if not seenPw[key] then
+						seenPw[key] = true
+						for _, off in ipairs({0, 0.003, -0.003}) do
+							local res = evaluatePot(c.angle + off, pw, nil, called, defaultCueX, defaultCueY, c.ball, isEightOnly and "eight" or "make", (tonumber(c.score) or 0) * 0.4)
+							if res then consider(res) break end
 						end
 					end
-					if found then break end
+					if os.clock() > T0 + 0.5 * BUDGET then break end
 				end
-				consider(found)
 				if bestShot and bestShot.score >= 10000 then break end
 			end
 		end
@@ -706,7 +722,36 @@ local function decide(snap, m, team)
 					end
 				end
 			end
-			return refineSpin(bestShot)
+			if S.Freestyle or bestShot.score >= 10000 then return refineSpin(bestShot) end
+			-- last-ball leave check: if a pot leaves ONLY the 8, the sim must be able to pot that 8 cleanly from where the cue ball stops
+			local function leaveCheck(sim)
+				if not sim or sim.winner == view.team then return 0 end
+				local ncb = M.SF.findBall(sim.balls or {}, 0)
+				if not ncb or ncb.pocketed then return 0 end
+				local nv = table.clone(view)
+				nv.balls = sim.balls
+				nv.groups = sim.groups or view.groups
+				nv.breakShot = false
+				nv.called = nil
+				nv.phase = nil
+				local ids = M.SF.ownIds(nv) or {}
+				if not (#ids == 1 and ids[1] == 8) then return 0 end
+				for _, c in ipairs(M.SF.pots(nv, 3, nil, nil, yieldBudget) or {}) do
+					local r = M.Brain.simulate(nv, {angle = c.angle, power = math.clamp(tonumber(c.power) or 0.5, minP, 1), spin = {x = 0, y = 0}}, nil, nil, c.called)
+					if r and r.foul == nil and not r.scratch and r.winner == view.team then return LEAVE8_BONUS end
+				end
+				return LEAVE8_PENALTY
+			end
+			table.sort(pool, function(a, b) return a.score > b.score end)
+			local final = nil
+			for i = 1, math.min(#pool, REFINE_TOP) do
+				if i > 1 and os.clock() > T0 + 0.8 * BUDGET then break end
+				local r = refineSpin(pool[i], 0.2) -- compare spin/power variants on their own score first,
+				local okL, lv = pcall(leaveCheck, r.sim) -- then add the last-ball leave check to the winner only
+				r.score += (okL and lv) or 0
+				if not final or r.score > final.score then final = r end
+			end
+			return final or bestShot
 		end
 		-- 4. Normal mode fallback: verified Bank / Combo / Kick pots before playing safety (budget raised 28 -> 48)
 		if not S.Freestyle then
@@ -815,7 +860,7 @@ local function decide(snap, m, team)
 		return {kind = "safe", angle = ang, power = 0.25, spin = {x = 0, y = 0}, ball = b1 and b1.id or nil, called = safeCalled, cueX = defaultCueX, cueY = defaultCueY}
 	end, 15)
 end
-do local decideRaw = decide decide = function(...) local t0 = os.clock() local r = decideRaw(...) H.lastDecideMs = math.floor((os.clock() - t0) * 1000) return r end end
+do local decideRaw = decide decide = function(...) local t0 = os.clock() local r = decideRaw(...) H.lastDecideMs = math.floor((os.clock() - t0) * 1000) if type(r) == "table" then H.lastPick = {kind = r.kind, power = r.power, stab = r.stab, score = r.score, ball = r.ball} end return r end end
 
 ----------------------------------------------------------------- drawing (predicted paths, best shot)
 local DRAW = inst("Folder", {Name = "C8HubPaths"}, workspace)
