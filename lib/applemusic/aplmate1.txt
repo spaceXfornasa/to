@@ -1,0 +1,1649 @@
+if game.GameId ~= 10767330648 then return end -- Crazy 8 Ball only
+if not game:IsLoaded() then game.Loaded:Wait() end
+local G = getgenv()
+if G.HC8 and G.HC8.Unload then pcall(G.HC8.Unload) end
+local H = {conns = {}, insts = {}, alive = true}
+G.HC8 = H
+function H.Unload() H.alive = false for _, c in ipairs(H.conns) do pcall(c.Disconnect, c) end for _, i in ipairs(H.insts) do pcall(i.Destroy, i) end end -- replaced once fully loaded
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TS = game:GetService("TweenService")
+local Http = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
+local RunS = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+while not Players.LocalPlayer do task.wait() end
+local LP = Players.LocalPlayer
+local okHui, HUI = pcall(function() return gethui and gethui() end)
+if not (okHui and HUI) then HUI = game:GetService("CoreGui") end
+
+local function conn(sig, f) local c = sig:Connect(function(...) pcall(f, ...) end) H.conns[#H.conns + 1] = c return c end
+local function inst(cls, p, parent) local i = Instance.new(cls) for k, v in pairs(p or {}) do i[k] = v end if parent then i.Parent = parent end return i end
+local function loop(dt, f) task.spawn(function() while H.alive do pcall(f) task.wait(type(dt) == "function" and dt() or dt) end end) end
+
+----------------------------------------------------------------- settings (auto-saved)
+local S = {
+	-- aim
+	Guide = true, GuideAll = true, PreviewPower = 50, Predictor = true, BestShot = false, AimAssist = false,
+	-- farm / auto play
+	AutoPlay = false, AutoPlayTarget = "All (Bots + PvP)", ShootMode = "Remote (Fast)", Freestyle = false, Brain = "Reyes (best)", Think = "Medium", ThinkMin = 0.5, ThinkMax = 1.5, AutoQueue = false, RealPlayer = "Leave the table", AutoRematch = true,
+	-- rewards
+	AutoCodes = true, AutoDaily = true, AutoPlaytime = true, AutoRank = true, AutoIndex = true, AutoGroup = true, AutoSellDupes = false,
+	-- lucky
+	AutoGifts = true, AutoOpenBlocks = false, BlockESP = false,
+	-- player
+	SpeedOn = false, WalkSpeed = 30, InfJump = false, Noclip = false,
+	-- visuals
+	ModAlert = true, ModLeave = false, Panel = true,
+	-- extras
+	AntiAFK = true, Notify = true, ReloadTP = true, No3D = false,
+}
+local CFG = "Crazy8BallHub.json"
+pcall(function() local t = Http:JSONDecode(readfile(CFG)) for k, v in pairs(t) do if S[k] ~= nil and type(v) == type(S[k]) then S[k] = v end end end)
+H.S = S
+local function save() pcall(function() writefile(CFG, Http:JSONEncode(S)) end) end
+----------------------------------------------------------------- Stealth-X UI
+local LIBRARY_URL = "https://raw.getstealthx.site/lib/Library.lua"
+local okLib, StealthX = pcall(function()
+	local chunk, err = loadstring(game:HttpGet(LIBRARY_URL))
+	if not chunk then error(tostring(err)) end
+	return chunk()
+end)
+if not okLib or type(StealthX) ~= "table" then
+	warn("[Crazy 8 Ball Hub] Couldn't load the Stealth-X UI: " .. tostring(StealthX))
+	H.Unload()
+	return
+end
+
+local gameName = StealthX.GameName
+if not gameName or gameName == "Unknown" then gameName = "Crazy 8 Ball" end
+
+local okWin, Window = pcall(function()
+	return StealthX:Window({
+		Title = "Stealth-X  |  Crazy 8 Ball Hub",
+		Footer = StealthX.SupportsAnimatedFooter and {
+			Texts = {"Crazy 8 Ball Hub", gameName, ".gg/stealth-x"},
+			TypeSpeed = 0.055, EraseSpeed = 0.03, HoldTime = 2.0,
+		} or "Crazy 8 Ball Hub",
+		Icon = "87395407706954",
+		FloatingIcon = "https://raw.githubusercontent.com/naells/NaellUI/refs/heads/main/img/stealthxlogo.jpg",
+		Topbar = {ButtonsType = "Default"},
+		ElementShape = "Pill",
+		GlassEffect = true,
+		HoverEffect = true,
+		ThemeTransparency = 0,
+		OverlayTransparency = 0.35,
+		Color = Color3.fromRGB(255, 255, 255),
+		Transparency = 0.1,
+		["Tab Width"] = 160,
+		FeatureSpacing = 4,
+		CardColor = Color3.fromRGB(30, 30, 30),
+		CardTransparency = 0.12,
+		ButtonColor = Color3.fromRGB(14, 14, 14),
+		ButtonTransparency = 0.12,
+		ControlColor = Color3.fromRGB(14, 14, 14),
+		ControlTransparency = 0.12,
+		GlobalChat = true,
+		AnnouncePopup = false,
+		ChatAll = true,
+		DisableDefaultToggleKey = false,
+		ToggleKey = Enum.KeyCode.RightShift,
+		Version = "1.0",
+		User = {Enabled = true, Anonymous = false},
+	})
+end)
+if not okWin or not Window then
+	warn("[Crazy 8 Ball Hub] Couldn't create the window: " .. tostring(Window))
+	H.Unload()
+	return
+end
+H.Window = Window
+if type(Window.OnDestroy) == "function" then Window:OnDestroy(function() H.Unload() end) end
+
+-- small ScreenGui, only for the draggable stat panel
+local Gui = inst("ScreenGui", {Name = "HC8Panel" .. math.random(1e5, 1e6), ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50}, HUI)
+H.insts[#H.insts + 1] = Gui
+local C = {bg = Color3.fromRGB(20, 19, 17), stroke = Color3.fromRGB(74, 69, 63), text = Color3.fromRGB(242, 238, 230), clay = Color3.fromRGB(167, 139, 250)}
+
+-- notifications: the hub passes a colour, Stealth-X wants an icon
+local function notify(title, text, col)
+	if not S.Notify then return end
+	local icon = "bell-bold"
+	if typeof(col) == "Color3" then
+		if col.G > col.R and col.G > col.B then icon = "check"
+		elseif col.R > 0.9 and col.B < 0.4 then icon = "warning" end
+	end
+	pcall(function() StealthX:Notify({Title = tostring(title), Content = tostring(text), Icon = icon, Duration = 5}) end)
+end
+-- end of UI setup
+local function HubBody() -- own 200-local budget, apart from the menu library
+----------------------------------------------------------------- basics
+local GREEN, GOLD, RED, BLUE = Color3.fromRGB(90, 230, 130), Color3.fromRGB(255, 205, 70), Color3.fromRGB(255, 80, 70), Color3.fromRGB(110, 190, 255)
+local Net = RS:WaitForChild("Net")
+local function myRoot() local c = LP.Character return c and c:FindFirstChild("HumanoidRootPart") end
+local function myHum() local c = LP.Character return c and c:FindFirstChildOfClass("Humanoid") end
+local function short(n)
+	n = tonumber(n) or 0
+	local SUF, i = {"", "K", "M", "B", "T"}, 1
+	while math.abs(n) >= 1000 and i < #SUF do n /= 1000 i += 1 end
+	return i == 1 and tostring(math.floor(n)) or string.format("%.2f%s", n, SUF[i])
+end
+local function attr(n, d) local v = LP:GetAttribute(n) if v == nil then return d end return v end
+local function prompt(pp) if fireproximityprompt then pcall(fireproximityprompt, pp) else pp:InputHoldBegin() task.wait(pp.HoldDuration + 0.05) pp:InputHoldEnd() end end
+-- the game's own code runs with normal script rights; calling it straight from here breaks its require() calls,
+-- so every bit of game code runs in a throwaway thread at script level
+local function g2(f, timeout)
+	local res, done
+	task.spawn(function() pcall(setthreadidentity, 2) res = table.pack(pcall(f)) done = true end)
+	local t = os.clock() while not done and os.clock() - t < (timeout or 5) do task.wait() end
+	if res and res[1] then return table.unpack(res, 2, res.n) end
+	if res then H.lastErr = tostring(res[2]) end
+end
+
+----------------------------------------------------------------- the game's match code (found in memory, used as-is)
+-- Main's fire(): [1] canShoot [2] hub (seats, actions) [3] table snapshot [4] aim input [6] cue placement / pocket call [8] live match
+local FIRE
+local function findFire()
+	if FIRE or not getgc then return FIRE end
+	for _, f in ipairs(getgc()) do
+		if type(f) == "function" and debug.info(f, "n") == "fire" then
+			local s = debug.info(f, "s")
+			if s and s:find("Client%.Main") then FIRE = f break end
+		end
+	end
+	return FIRE
+end
+findFire()
+loop(5, findFire)
+local function up(i) if FIRE and debug.getupvalue then local ok, v = pcall(debug.getupvalue, FIRE, i) if ok then return v end end end
+local M = {}
+g2(function()
+	local Sh = RS:WaitForChild("Shared")
+	M.Config = require(Sh.Config)
+	M.Brain = require(Sh.Bots.Brain)
+	M.SF = require(Sh.Bots.ShotFinder)
+	M.Rng = require(Sh.Bots.Rng)
+	M.Sim = require(Sh.Physics.Simulation)
+	M.SI = require(Sh.ShotInput)
+	M.TB = require(Sh.TableBuilder)
+	M.CP = require(Sh.CuePlacement)
+	pcall(function() M.NB = require(Sh.NineBallJudge) end)
+end, 15)
+
+-- snapshot.seats = one record per seat: {team, userId, name, ...}
+local function myTeam(snap)
+	for _, s in pairs(snap and snap.seats or {}) do if type(s) == "table" and s.userId == LP.UserId then return s.team end end
+end
+-- bots sit with negative seat ids and aren't in the server's player list
+local function vsBots(snap, mine)
+	local any = false
+	for _, s in pairs(snap and snap.seats or {}) do
+		if type(s) == "table" and s.team ~= mine then
+			any = true
+			if (tonumber(s.userId) or 0) > 0 and Players:GetPlayerByUserId(s.userId) then return false end
+		end
+	end
+	return any
+end
+-- fallback match state rebuilt from server's TableState events whenever FIRE/up() is unavailable
+local SH = {}
+H.SH = SH
+do
+	local Match, Placement, GameMode
+	local function ensureShadowModules()
+		if Match and Placement and GameMode then return true end
+		g2(function()
+			Placement, GameMode = require(RS.Shared.Placement), require(RS.Shared.GameMode)
+			Placement.setMode(GameMode.get())
+			local Cf = require(RS.Shared.Config)
+			if workspace:GetAttribute(Cf.Arena.ModeAttribute) == "Arena" then
+				local t = table.clone(Cf.Arena.Table)
+				t.teamSize = workspace:GetAttribute(Cf.Arena.TeamSizeAttribute) or 1
+				Placement.setLayout({t})
+			end
+			Match = require(LP:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Match"))
+		end, 15)
+		return Match ~= nil and Placement ~= nil and GameMode ~= nil
+	end
+	conn(Net:WaitForChild("TableState").OnClientEvent, function(p)
+		if type(p) ~= "table" or not M.Config then return end
+		local me = false
+		for _, st in pairs(p.seats or {}) do if type(st) == "table" and st.userId == LP.UserId then me = true end end
+		if not me then if SH.id == p.id then SH.snap, SH.m, SH.id = nil, nil, nil end return end
+		SH.snap = p
+		-- Only build shadow Match physics when live match upvalue is unavailable
+		if not up(8) then
+			if not ensureShadowModules() then return end
+			if SH.id ~= p.id or not SH.m then
+				SH.id = p.id
+				SH.m = g2(function() return Match.new(Placement.forTable(p.id), nil, M.Config.Rack.DefaultSeed + p.id, GameMode.get()) end)
+			end
+			if SH.m then g2(function() SH.m:snapshot(p) end) end
+		end
+	end)
+end
+local function isMyTurn(snap, team)
+	if not snap or not team or snap.activeTeam ~= team then return false end
+	if snap.shooter ~= nil then return snap.shooter == LP.UserId end
+	return true
+end
+local function match()
+	local snap, m = up(3), up(8)
+	if snap and m and m.state then return snap, m end
+	if SH.snap and SH.m and SH.m.state then return SH.snap, SH.m end
+end
+local function canShoot()
+	local f = up(1)
+	if f then return g2(f) == true end
+	local p = up(3) or SH.snap
+	if not p or (p.phase ~= "Aiming" and p.phase ~= "Intro") then return false end
+	return isMyTurn(p, myTeam(p))
+end
+-- your aim without the game's input object: the line from your cue stick to the cue ball, turned into table angles
+local function stickAngle(m)
+	local vis = workspace:FindFirstChild("ClientVisuals")
+	local stick = vis and vis:FindFirstChild("CueStick")
+	if not (stick and m.placement and M.TB) then return end
+	local cb for _, b in ipairs(m.state.balls) do if b.id == 0 and not b.pocketed then cb = b end end
+	if not cb then return end
+	return g2(function()
+		local o = M.TB.toWorld(m.placement, 0, 0, 0)
+		local ex, ey = M.TB.toWorld(m.placement, 1, 0, 0) - o, M.TB.toWorld(m.placement, 0, 1, 0) - o
+		local d = M.TB.toWorld(m.placement, cb.x, cb.y, 0) - stick:GetPivot().Position
+		local det = ex.X * ey.Z - ex.Z * ey.X
+		if math.abs(det) < 1e-6 or Vector2.new(d.X, d.Z).Magnitude < 0.5 then return end
+		local a, b = (d.X * ey.Z - d.Z * ey.X) / det, (ex.X * d.Z - ex.Z * d.X) / det
+		return math.atan2(b, a)
+	end, 1)
+end
+
+-- zero-noise physics-verified best-path solver + anti-suicide + Freestyle trick shots
+local TIERS = {["Reyes (best)"] = "Reyes", Grandmaster = "Grandmaster", Master = "Master", Diamond = "Diamond"}
+local function isEightPocketed(balls)
+	for _, b in ipairs(balls or {}) do
+		if b.id == 8 then return b.pocketed == true end
+	end
+	return false
+end
+local function isLegalNoSuicide(sim, view, isEightOnly, isNineBall)
+	if not sim or sim.foul ~= nil or sim.scratch then return false end
+	if sim.winner ~= nil and sim.winner ~= view.team then return false end
+	if not isNineBall and not isEightOnly and isEightPocketed(sim.balls) then return false end
+	return true
+end
+local function isGoodSim(sim, view, targetBall, isEightOnly, isNineBall)
+	if not isLegalNoSuicide(sim, view, isEightOnly, isNineBall) then return false end
+	if not (sim.keep or sim.winner == view.team) then return false end
+	if targetBall then
+		for _, id in ipairs(sim.pockets or {}) do
+			if id == targetBall then return true end
+		end
+		return false
+	end
+	return true
+end
+local function scoreNextPosition(view, sim)
+	if sim.winner == view.team then return 10000 end
+	local ncb = M.SF.findBall(sim.balls or {}, 0)
+	if not ncb or ncb.pocketed then return -200 end
+	local nv = table.clone(view)
+	nv.balls = sim.balls
+	nv.groups = sim.groups or view.groups
+	nv.breakShot = false
+	nv.called = nil
+	nv.phase = nil
+	local nextCands = M.SF.candidates(nv, ncb.x, ncb.y) or {}
+	if #nextCands == 0 then return -35 end
+	local topScore = tonumber(nextCands[1].score) or 0
+	return topScore * 0.65 + math.min(#nextCands, 5) * 6
+end
+local function decide(snap, m, team)
+	if not (M.Brain and M.SF) then return end
+	return g2(function()
+		local sliceStart = os.clock()
+		local T0 = os.clock()
+		-- Think level (dropdown in Farm tab). budget = TOTAL thinking seconds (turn limit is 20s); the rest scales the searches.
+		local PRESETS = {
+			Low    = {budget = 3,  trickSims = 120, cand = 10, n = 8,  step = 0.004,  fullPw = 4,  spin = false, safeCap = 120, sweep = 8},
+			Medium = {budget = 6,  trickSims = 300, cand = 30, n = 12, step = 0.003,  fullPw = 12, spin = true,  safeCap = 200, sweep = 5},
+			Max    = {budget = 8,  trickSims = 500, cand = 60, n = 16, step = 0.0025, fullPw = 25, spin = true,  safeCap = 300, sweep = 3},
+			Ultra  = {budget = 11, trickSims = 900, cand = 80, n = 20, step = 0.002,  fullPw = 40, spin = true,  safeCap = 450, sweep = 2},
+		}
+		local P = PRESETS[S.Think] or PRESETS.Medium
+		local BUDGET = P.budget
+		local function yieldBudget()
+			if os.clock() - sliceStart >= 0.008 then
+				task.wait()
+				sliceStart = os.clock()
+			end
+		end
+		local view = M.SF.viewOf({state = m.state, phase = snap.phase, groups = snap.groups, calledPocket = snap.calledPocket, breakShot = snap.breakShot, ranked = snap.ranked, game = snap.game}, team or snap.activeTeam)
+		local rng = M.Rng.new(math.random(1, 1e7))
+		-- Break shot or weaker non-Reyes human-like tiers (when Freestyle is off) use game's Brain directly
+		if snap.breakShot or (S.Brain ~= "Reyes (best)" and not S.Freestyle) then
+			return M.Brain.decide(view, TIERS[S.Brain] or "Reyes", rng, {ballInHand = snap.ballInHand == true, forceMake = S.Brain == "Reyes (best)", yield = yieldBudget})
+		end
+		local cb = M.SF.findBall(view.balls, 0)
+		if not cb then return end
+		local geom = view.geometry
+		local R = (M.Config and M.Config.Balls and M.Config.Balls.RadiusInches) or 1.125
+		local minP = (M.Config and M.Config.Input and M.Config.Input.MinPowerToShoot) or 0.05
+		local isNineBall = M.NB ~= nil and pcall(M.NB.is, view.game) and M.NB.is(view.game) == true
+		local ownIds = M.SF.ownIds(view) or {}
+		local pockets = M.SF.pockets(geom) or {}
+		local isEightOnly = (not isNineBall) and (#ownIds == 1 and ownIds[1] == 8)
+		local lockedCalled = snap.calledPocket -- NEVER override an already-locked 8-ball pocket!
+		local ownBalls = {}
+		for _, id in ipairs(ownIds) do
+			local b = M.SF.findBall(view.balls, id)
+			if b and not b.pocketed then ownBalls[#ownBalls + 1] = b end
+		end
+		local activePockets = {}
+		for _, p in ipairs(pockets) do
+			if not (isEightOnly and lockedCalled ~= nil and p.id ~= lockedCalled) then
+				activePockets[#activePockets + 1] = p
+			end
+		end
+		local sims = 0
+		local function simAt(ang, pw, sp, called, qx, qy)
+			yieldBudget()
+			sims += 1
+			local res = M.Brain.simulate(view, {angle = ang, power = math.clamp(pw, minP, 1), spin = sp or {x = 0, y = 0}}, qx, qy, called)
+			yieldBudget()
+			return res
+		end
+		local function evaluatePot(ang, pw, sp, called, qx, qy, targetBall, kind, baseBonus)
+			local sim = simAt(ang, pw, sp, called, qx, qy)
+			if not isGoodSim(sim, view, targetBall, isEightOnly, isNineBall) then return nil end
+			-- Stability check: verify +/- 0.14 deg margin (2 sims) so we never lip-out or scratch
+			local stab = 0
+			if isGoodSim(simAt(ang + 0.0025, pw, sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 35 end
+			if isGoodSim(simAt(ang - 0.0025, pw, sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 35 end
+			-- 8-ball decides the game. Shot must be verified (above) and survive at least ONE angle margin;
+			-- extra margin on the other side / on power only adds score, so the most robust winning shot is preferred
+			-- but a verified winning shot is never traded for a slow safety.
+			if isEightOnly or targetBall == 8 then
+				if stab < 35 then return nil end
+				if stab >= 70 then stab += 40 end
+				if isGoodSim(simAt(ang, math.clamp(pw * 0.94, minP, 1), sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 20 end
+				if isGoodSim(simAt(ang, math.clamp(pw * 1.06, minP, 1), sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 20 end
+			else
+				-- PRO: every shot gets a power-margin bonus, so the sturdier of two verified shots wins
+				if isGoodSim(simAt(ang, math.clamp(pw * 0.94, minP, 1), sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 10 end
+				if isGoodSim(simAt(ang, math.clamp(pw * 1.06, minP, 1), sp, called, qx, qy), view, targetBall, isEightOnly, isNineBall) then stab += 10 end
+			end
+			local multiBonus = math.max(0, #(sim.pockets or {}) - 1) * 25
+			local posScore = scoreNextPosition(view, sim)
+			local total = (baseBonus or 0) + stab + multiBonus + posScore
+			return {
+				kind = (sim.winner == view.team and "eight") or kind,
+				angle = ang,
+				power = pw,
+				spin = sp or {x = 0, y = 0},
+				ball = targetBall,
+				called = lockedCalled or (isEightOnly and called or nil),
+				cueX = qx,
+				cueY = qy,
+				score = total,
+				stab = stab,
+				bonus = baseBonus or 0,
+			}
+		end
+		local hl, hw = geom.halfLength - R, geom.halfWidth - R
+		local bestShot = nil
+		local verifiedCount = 0
+		local function consider(shot)
+			if shot then
+				verifiedCount += 1
+				if not bestShot or shot.score > bestShot.score then
+					bestShot = shot
+				end
+			end
+		end
+		-- PRO: position play. For the chosen shot, try draw / follow / side spin and softer / harder speeds. Each variant is
+		-- RE-AIMED with the game's own sim (spin shifts the pot line), must still pot with margin, and is only taken when it
+		-- leaves a clearly better next shot than the plain shot. Set PRO_SPIN = false to turn it off.
+		local PRO_SPIN = P.spin
+		local function refineSpin(base)
+			if not PRO_SPIN or not base or S.Freestyle or base.ball == nil or (base.score or 0) >= 10000 or os.clock() > T0 + 0.85 * BUDGET then return base end
+			local tEnd = math.min(os.clock() + 0.3 * BUDGET, T0 + BUDGET)
+			local best = base
+			local spins = {
+				{x = 0, y = 0}, {x = 0, y = -0.45}, {x = 0, y = -0.78},
+				{x = 0, y = 0.45}, {x = 0, y = 0.78}, {x = 0.45, y = 0}, {x = -0.45, y = 0},
+			}
+			local STEP, N = 0.003, 4
+			for _, sp in ipairs(spins) do
+				for _, mul in ipairs({1, 0.78, 1.22}) do
+					if os.clock() > tEnd then return best end
+					if not (mul == 1 and sp.x == 0 and sp.y == 0) then -- that one is the base shot itself
+						local pw = math.clamp(base.power * mul, minP, 1)
+						local hit = {}
+						for i = -N, N do
+							if os.clock() > tEnd then return best end
+							local sim = simAt(base.angle + i * STEP, pw, sp, base.called, base.cueX, base.cueY)
+							if isGoodSim(sim, view, base.ball, isEightOnly, isNineBall) then hit[#hit + 1] = i end
+						end
+						if #hit > 0 then
+							local bs, bl, rs, rl = hit[1], 1, hit[1], 1
+							for k = 2, #hit do
+								if hit[k] == hit[k - 1] + 1 then rl += 1 else rs, rl = hit[k], 1 end
+								if rl > bl then bs, bl = rs, rl end
+							end
+							local mid = bs + (bl - 1) / 2
+							local res = evaluatePot(base.angle + mid * STEP, pw, sp, base.called, base.cueX, base.cueY, base.ball, base.kind, base.bonus or 0)
+							-- must keep real margin AND be clearly better (+12) than what we already have
+							if res and res.stab >= 35 and res.score > best.score + 12 then best = res end
+						end
+					end
+				end
+			end
+			return best
+		end
+		-- 1. Smart Ball-In-Hand: sort easiest (ball, pocket) pairs first and line up 0-deg straight shots
+		local defaultCueX, defaultCueY = nil, nil
+		if snap.ballInHand then
+			local pairsList = {}
+			for _, b in ipairs(ownBalls) do
+				for _, p in ipairs(activePockets) do
+					local dx, dy = p.mx - b.x, p.my - b.y
+					local d = math.sqrt(dx * dx + dy * dy)
+					if d > 2 * R then
+						pairsList[#pairsList + 1] = {b = b, p = p, dx = dx, dy = dy, d = d}
+					end
+				end
+			end
+			table.sort(pairsList, function(a, b) return a.d < b.d end)
+			local tested = 0
+			for _, item in ipairs(pairsList) do
+				if tested >= 8 or (bestShot and bestShot.score >= 10000) then break end
+				local b, p, d = item.b, item.p, item.d
+				local called = lockedCalled or (isEightOnly and p.id or nil)
+				local ux, uy = item.dx / d, item.dy / d
+				for _, dist in ipairs({8, 14}) do
+					local px, py = b.x - ux * (2 * R + dist), b.y - uy * (2 * R + dist)
+					if M.CP and M.CP.valid(view.balls, geom, px, py, snap.breakShot == true) then
+						tested += 1
+						local ang = math.atan2(b.y - py, b.x - px)
+						local pw = math.clamp(0.28 + (d + dist) * 0.0055, 0.30, 0.80)
+						local res = evaluatePot(ang, pw, nil, called, px, py, b.id, isEightOnly and "eight" or "make", 40)
+						if res then
+							consider(res)
+							break
+						end
+					end
+				end
+			end
+			if bestShot and not S.Freestyle then
+				return bestShot
+			end
+			local base = M.Brain.decide(view, "Reyes", rng, {ballInHand = true, forceMake = true, yield = yieldBudget})
+			if base and base.cueX and base.cueY and (not M.CP or M.CP.valid(view.balls, geom, base.cueX, base.cueY, snap.breakShot == true)) then
+				defaultCueX, defaultCueY = base.cueX, base.cueY
+			end
+		end
+		local cx, cy = defaultCueX or cb.x, defaultCueY or cb.y
+		local function searchTrickShots(budgetSims, bonus)
+			-- v2: analytic angle is only a STARTING POINT. Real physics (cushion loss, throw) shifts the line by up to a
+			-- couple of degrees, so we scan angles around it with the game's own simulation and aim at the CENTER of the
+			-- window that actually pots. Candidates are tried shortest-path first. Capped by sims AND wall-clock (decide() has a 14s timeout).
+			local endSims = sims + budgetSims
+			local tEnd = math.min(os.clock() + 0.55 * BUDGET, T0 + 0.75 * BUDGET)
+			local walls = {
+				{axis = "y", val = hw}, {axis = "y", val = -hw},
+				{axis = "x", val = hl}, {axis = "x", val = -hl},
+			}
+			local function dist(ax, ay, bx, by) return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2) end
+			local cl = {}
+			-- Bank shots (object ball off cushion into pocket)
+			for _, b in ipairs(ownBalls) do
+				for _, p in ipairs(activePockets) do
+					local called = lockedCalled or (isEightOnly and p.id or nil)
+					for _, w in ipairs(walls) do
+						local mx, my = p.mx, p.my
+						if w.axis == "y" then my = 2 * w.val - my else mx = 2 * w.val - mx end
+						local dx, dy = mx - b.x, my - b.y
+						local d = math.sqrt(dx * dx + dy * dy)
+						if d > 2 * R then
+							local gx, gy = b.x - (dx / d) * (2 * R), b.y - (dy / d) * (2 * R)
+							if math.abs(gx) < hl and math.abs(gy) < hw then
+								cl[#cl + 1] = {kind = "bank", ang = math.atan2(gy - cy, gx - cx), called = called, ball = b.id, powers = {0.78, 0.6, 0.95, 0.45, 0.88}, len = dist(cx, cy, gx, gy) + d}
+							end
+						end
+					end
+				end
+			end
+			-- Kick shots (cue off cushion -> object ball -> pocket)
+			for _, b in ipairs(ownBalls) do
+				for _, p in ipairs(activePockets) do
+					local called = lockedCalled or (isEightOnly and p.id or nil)
+					local dx, dy = p.mx - b.x, p.my - b.y
+					local d = math.sqrt(dx * dx + dy * dy)
+					if d > 2 * R then
+						local gx, gy = b.x - (dx / d) * (2 * R), b.y - (dy / d) * (2 * R)
+						if math.abs(gx) < hl and math.abs(gy) < hw then
+							for _, w in ipairs(walls) do
+								local mgx, mgy = gx, gy
+								if w.axis == "y" then mgy = 2 * w.val - mgy else mgx = 2 * w.val - mgx end
+								cl[#cl + 1] = {kind = "kick", ang = math.atan2(mgy - cy, mgx - cx), called = called, ball = b.id, powers = {0.76, 0.58, 0.95, 0.45, 0.88}, len = dist(cx, cy, mgx, mgy) + d}
+							end
+						end
+					end
+				end
+			end
+			-- Two-cushion kick shots (cue off 2 cushions -> object ball -> pocket)
+			for _, b in ipairs(ownBalls) do
+				for _, p in ipairs(activePockets) do
+					local called = lockedCalled or (isEightOnly and p.id or nil)
+					local dx, dy = p.mx - b.x, p.my - b.y
+					local d = math.sqrt(dx * dx + dy * dy)
+					if d > 2 * R then
+						local gx, gy = b.x - (dx / d) * (2 * R), b.y - (dy / d) * (2 * R)
+						if math.abs(gx) < hl and math.abs(gy) < hw then
+							for i1, w1 in ipairs(walls) do
+								for i2, w2 in ipairs(walls) do
+									if i1 ~= i2 then
+										local x1, y1 = gx, gy
+										if w1.axis == "y" then y1 = 2 * w1.val - y1 else x1 = 2 * w1.val - x1 end
+										local x2, y2 = x1, y1
+										if w2.axis == "y" then y2 = 2 * w2.val - y2 else x2 = 2 * w2.val - x2 end
+										cl[#cl + 1] = {kind = "kick2", ang = math.atan2(y2 - cy, x2 - cx), called = called, ball = b.id, powers = {0.85, 0.7, 0.95, 0.55}, len = dist(cx, cy, x2, y2) + d}
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+			-- Combo shots (cue -> own ball A -> own ball B -> pocket)
+			if #ownBalls >= 2 then
+				for _, a in ipairs(ownBalls) do
+					for _, b in ipairs(ownBalls) do
+						if a.id ~= b.id then
+							for _, p in ipairs(activePockets) do
+								local called = lockedCalled or (isEightOnly and p.id or nil)
+								local dx1, dy1 = p.mx - b.x, p.my - b.y
+								local d1 = math.sqrt(dx1 * dx1 + dy1 * dy1)
+								if d1 > 2 * R then
+									local gbX, gbY = b.x - (dx1 / d1) * (2 * R), b.y - (dy1 / d1) * (2 * R)
+									local dx2, dy2 = gbX - a.x, gbY - a.y
+									local d2 = math.sqrt(dx2 * dx2 + dy2 * dy2)
+									if d2 > 2 * R then
+										local gaX, gaY = a.x - (dx2 / d2) * (2 * R), a.y - (dy2 / d2) * (2 * R)
+										if math.abs(gaX) < hl and math.abs(gaY) < hw then
+											cl[#cl + 1] = {kind = "combo", ang = math.atan2(gaY - cy, gaX - cx), called = called, ball = nil, powers = {0.74, 0.55, 0.92, 0.42, 0.84}, len = dist(cx, cy, gaX, gaY) + d2 + d1}
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+			table.sort(cl, function(x, y) return x.len < y.len end)
+
+			local STEP, N = P.step, P.n
+			local bestTrick = nil
+			for ci, c in ipairs(cl) do
+				if ci > P.cand or sims >= endSims or os.clock() > tEnd then break end
+				local pwl = ci <= P.fullPw and c.powers or {c.powers[1], c.powers[2]}
+				for _, pw in ipairs(pwl) do
+					-- scan: which offsets pot?
+					local hit = {}
+					for i = -N, N do
+						if sims >= endSims or os.clock() > tEnd then break end
+						local sim = simAt(c.ang + i * STEP, pw, nil, c.called, defaultCueX, defaultCueY)
+						if isGoodSim(sim, view, c.ball, isEightOnly, isNineBall) then hit[#hit + 1] = i end
+					end
+					if #hit > 0 then
+						-- widest contiguous run of hits -> aim at its middle
+						local bs, bl, rs, rl = hit[1], 1, hit[1], 1
+						for k = 2, #hit do
+							if hit[k] == hit[k - 1] + 1 then rl += 1 else rs, rl = hit[k], 1 end
+							if rl > bl then bs, bl = rs, rl end
+						end
+						local mid = bs + (bl - 1) / 2
+						local res = evaluatePot(c.ang + mid * STEP, pw, nil, c.called, defaultCueX, defaultCueY, c.ball, c.kind, (bonus or 0) + math.min(bl, 6) * 8)
+						if res then
+							if not bestTrick or res.score > bestTrick.score then bestTrick = res end
+							if res.stab >= 35 then return bestTrick end
+							break -- this candidate works at this power; move to the next candidate
+						end
+					end
+					if sims >= endSims or os.clock() > tEnd then break end
+				end
+			end
+			return bestTrick
+		end
+		-- Freestyle mode: search verified, stability-checked Bank / Combo / Kick trick shots FIRST (capped budget)
+		if S.Freestyle then
+			local trick = searchTrickShots(math.floor(P.trickSims * 0.7), 120)
+			if trick and (trick.stab >= 35 or trick.score >= 10000) then
+				return trick
+			end
+			if trick then consider(trick) end
+		end
+		-- 2. Direct calibrated candidates from ShotFinder.pots (yields every 4ms -> zero FPS drop!)
+		local testedPairs = {}
+		local cands = M.SF.pots(view, 8, defaultCueX, defaultCueY, yieldBudget) or {}
+		for _, c in ipairs(cands) do
+			local called = lockedCalled or c.called
+			if not (isEightOnly and lockedCalled ~= nil and c.called ~= nil and c.called ~= lockedCalled) then
+				testedPairs[tostring(c.ball) .. ":" .. tostring(c.pocket or c.called)] = true
+				local baseP = math.clamp(tonumber(c.power) or 0.55, minP, 1)
+				local found = nil
+				for _, pMul in ipairs({1, 1.15}) do
+					local pw = math.clamp(baseP * pMul, minP, 1)
+					for _, off in ipairs({0, 0.003, -0.003}) do
+						local res = evaluatePot(c.angle + off, pw, nil, called, defaultCueX, defaultCueY, c.ball, isEightOnly and "eight" or "make", (tonumber(c.score) or 0) * 0.4)
+						if res then
+							found = res
+							break
+						end
+					end
+					if found then break end
+				end
+				consider(found)
+				if bestShot and bestShot.score >= 10000 then break end
+			end
+		end
+		-- 3. Geometric sweep ONLY if ShotFinder found < 2 verified shots (sorted by easiest cut angle, capped at 12 pairs)
+		if verifiedCount < 2 then
+			local geoList = {}
+			for _, b in ipairs(ownBalls) do
+				for _, p in ipairs(activePockets) do
+					if not testedPairs[tostring(b.id) .. ":" .. tostring(p.id)] then
+						local dx, dy = p.mx - b.x, p.my - b.y
+						local d = math.sqrt(dx * dx + dy * dy)
+						if d > 2 * R then
+							local ux, uy = dx / d, dy / d
+							local gx, gy = b.x - ux * (2 * R), b.y - uy * (2 * R)
+							if math.abs(gx) < hl and math.abs(gy) < hw then
+								local c2gx, c2gy = gx - cx, gy - cy
+								local cd = math.sqrt(c2gx * c2gx + c2gy * c2gy)
+								if cd > 0.5 then
+									local dot = (c2gx * ux + c2gy * uy) / cd
+									if dot > 0.12 then
+										geoList[#geoList + 1] = {b = b, p = p, d = d, cd = cd, dot = dot, ang = math.atan2(c2gy, c2gx)}
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+			table.sort(geoList, function(a, b) return a.dot > b.dot end)
+			for i = 1, math.min(#geoList, 12) do
+				local g = geoList[i]
+				local called = lockedCalled or (isEightOnly and g.p.id or nil)
+				local estP = math.clamp(0.32 + (g.d + g.cd) * 0.0045 / math.max(g.dot, 0.25), 0.30, 0.90)
+				for _, off in ipairs({0, 0.005, -0.005}) do
+					local res = evaluatePot(g.ang + off, estP, nil, called, defaultCueX, defaultCueY, g.b.id, isEightOnly and "eight" or "make", g.dot * 20)
+					if res then
+						consider(res)
+						break
+					end
+				end
+				if verifiedCount >= 2 then break end
+			end
+		end
+		if bestShot then
+			-- In Freestyle mode, add stability-verified spin flair on direct pots
+			if S.Freestyle and (bestShot.kind == "make" or bestShot.kind == "eight") then
+				local flairSpins = {
+					{x = 0, y = -0.78}, {x = 0.68, y = -0.48}, {x = -0.68, y = -0.48},
+					{x = 0.72, y = 0.48}, {x = -0.72, y = 0.48},
+				}
+				local spPw = math.clamp(bestShot.power * 1.1, 0.38, 1)
+				for _, sp in ipairs(flairSpins) do
+					local res = evaluatePot(bestShot.angle, spPw, sp, bestShot.called, bestShot.cueX, bestShot.cueY, bestShot.ball, "freestyle", 0)
+					if res and res.stab >= 35 then
+						bestShot.spin = sp
+						bestShot.power = spPw
+						bestShot.kind = "freestyle"
+						break
+					end
+				end
+			end
+			return refineSpin(bestShot)
+		end
+		-- 4. Normal mode fallback: verified Bank / Combo / Kick pots before playing safety (budget raised 28 -> 48)
+		if not S.Freestyle then
+			local trick = searchTrickShots(P.trickSims, 0)
+			if trick then return refineSpin(trick) end
+		end
+		-- 5. Anti-suicide safety solver v2
+		-- Old version only aimed straight at the ball with +-6/14 deg offsets (those miss the ball entirely) and its
+		-- "bestNoLoss" fallback accepted FOUL shots. When the ball was blocked it hit the blocker first = foul = ball-in-hand.
+		-- Now: direct (tiny offsets) -> 1-cushion kick -> 2-cushion kick -> coarse sweep. Only legal (no foul/scratch) shots win.
+		local safeCalled = lockedCalled or (isEightOnly and activePockets[1] and activePockets[1].id or nil)
+		local bestSafe, bestSafeScore = nil, -1e9
+		local bestFoul, bestFoulScore = nil, -1e9
+		local safeStart, SAFE_CAP = sims, P.safeCap
+		local safeWalls = {{axis = "x", val = hl}, {axis = "x", val = -hl}, {axis = "y", val = hw}, {axis = "y", val = -hw}}
+		local function mirror(x, y, w)
+			if w.axis == "x" then return 2 * w.val - x, y end
+			return x, 2 * w.val - y
+		end
+		local function trySafe(ang, pw, ballId)
+			if sims - safeStart >= SAFE_CAP or os.clock() > T0 + 1.1 * BUDGET then return true end
+			local sim = simAt(ang, pw, nil, safeCalled, defaultCueX, defaultCueY)
+			if not sim then return false end
+			local oppLeave = M.Brain.leave and M.Brain.leave(view, sim) or 0
+			local shot = {kind = "safe", angle = ang, power = pw, spin = {x = 0, y = 0}, ball = ballId, called = safeCalled, cueX = defaultCueX, cueY = defaultCueY}
+			if isLegalNoSuicide(sim, view, isEightOnly, isNineBall) then
+				local sc = (sim.keep and 500 or 0) - oppLeave
+				if sc > bestSafeScore then bestSafeScore, bestSafe = sc, shot end
+				return oppLeave < 25 -- good enough, stop searching
+			end
+			-- foul but doesn't lose the game / pocket the 8 early: last resort only
+			local noLoss = (sim.winner == nil or sim.winner == view.team) and (isNineBall or isEightOnly or not isEightPocketed(sim.balls))
+			if noLoss and not sim.scratch then
+				local sc = -oppLeave
+				if sc > bestFoulScore then bestFoulScore, bestFoul = sc, shot end
+			end
+			return false
+		end
+		-- nearest balls first
+		local near = table.clone(ownBalls)
+		table.sort(near, function(a, b) return (a.x - cx) ^ 2 + (a.y - cy) ^ 2 < (b.x - cx) ^ 2 + (b.y - cy) ^ 2 end)
+		local done = false
+		-- A) direct, tiny offsets (inside the ball's angular width)
+		for _, b in ipairs(near) do
+			if done then break end
+			local base = math.atan2(b.y - cy, b.x - cx)
+			for _, off in ipairs({0, 0.012, -0.012, 0.03, -0.03}) do
+				for _, pw in ipairs({0.22, 0.40}) do
+					if trySafe(base + off, pw, b.id) then done = true break end
+				end
+				if done then break end
+			end
+		end
+		-- B) one-cushion kick: aim at the ball mirrored across each cushion
+		if not done then
+			for _, b in ipairs(near) do
+				if done then break end
+				for _, w in ipairs(safeWalls) do
+					local mx, my = mirror(b.x, b.y, w)
+					local base = math.atan2(my - cy, mx - cx)
+					for _, off in ipairs({0, 0.012, -0.012}) do
+						for _, pw in ipairs({0.35, 0.55, 0.75}) do
+							if trySafe(base + off, pw, b.id) then done = true break end
+						end
+						if done then break end
+					end
+					if done then break end
+				end
+			end
+		end
+		-- C) two-cushion kick
+		if not done then
+			for _, b in ipairs(near) do
+				if done then break end
+				for i, w1 in ipairs(safeWalls) do
+					for j, w2 in ipairs(safeWalls) do
+						if i ~= j then
+							local x1, y1 = mirror(b.x, b.y, w1)
+							local mx, my = mirror(x1, y1, w2)
+							local base = math.atan2(my - cy, mx - cx)
+							for _, pw in ipairs({0.45, 0.70}) do
+								if trySafe(base, pw, b.id) then done = true break end
+							end
+						end
+						if done then break end
+					end
+					if done then break end
+				end
+			end
+		end
+		-- D) coarse sweep (only if nothing legal was found yet)
+		if not bestSafe and not done then
+			for deg = 0, 359, P.sweep do
+				local ang = math.rad(deg) - math.pi
+				local stop = false
+				for _, pw in ipairs({0.25, 0.4, 0.6}) do
+					if trySafe(ang, pw, nil) then stop = true break end
+				end
+				if stop then break end
+			end
+		end
+		if bestSafe then return bestSafe end
+		if bestFoul then return bestFoul end
+		local b1 = near[1]
+		local ang = b1 and math.atan2(b1.y - cy, b1.x - cx) or 0
+		return {kind = "safe", angle = ang, power = 0.25, spin = {x = 0, y = 0}, ball = b1 and b1.id or nil, called = safeCalled, cueX = defaultCueX, cueY = defaultCueY}
+	end, 15)
+end
+do local decideRaw = decide decide = function(...) local t0 = os.clock() local r = decideRaw(...) H.lastDecideMs = math.floor((os.clock() - t0) * 1000) return r end end
+
+----------------------------------------------------------------- drawing (predicted paths, best shot)
+local DRAW = inst("Folder", {Name = "C8HubPaths"}, workspace)
+H.insts[#H.insts + 1] = DRAW
+-- lines are Beams (no physics, no parts): one pooled Beam per segment, attachments shared along a path and parked on Terrain
+local TERRAIN = workspace.Terrain
+local function newLayer() return {att = {}, beam = {}, nA = 0, nB = 0, shown = 0, sig = nil, pots = nil, wanted = false} end
+local LG, LB = newLayer(), newLayer() -- guideline layer, best-shot layer
+local LAYERS = {LG, LB}
+local function layerBegin(L) L.nA, L.nB = 0, 0 end
+local function layerEnd(L) -- hide whatever this redraw didn't reuse
+	for i = L.nB + 1, L.shown do L.beam[i].Enabled = false end
+	L.shown = L.nB
+end
+local function attAt(L, pos)
+	L.nA += 1
+	local a = L.att[L.nA]
+	if not a then a = inst("Attachment", nil, TERRAIN) L.att[L.nA] = a H.insts[#H.insts + 1] = a end
+	a.WorldPosition = pos
+	return a
+end
+local function drawLine(L, pts, col, w)
+	local prev = attAt(L, pts[1])
+	local cs = ColorSequence.new(col)
+	for i = 2, #pts do
+		local nxt = attAt(L, pts[i])
+		L.nB += 1
+		local b = L.beam[L.nB]
+		if not b then
+			b = inst("Beam", {FaceCamera = true, LightEmission = 1, LightInfluence = 0, Segments = 1, Transparency = NumberSequence.new(0.15)}, DRAW)
+			L.beam[L.nB] = b
+		end
+		b.Attachment0, b.Attachment1 = prev, nxt
+		b.Width0, b.Width1 = w, w
+		b.Color = cs
+		b.Enabled = true
+		prev = nxt
+	end
+end
+-- drops points that sit on a straight run (a ball rolling straight needs 2 points, not 40)
+local function simplify(w)
+	if #w < 3 then return w end
+	local out, last = {w[1]}, w[1]
+	for i = 2, #w - 1 do
+		local d1, d2 = w[i] - last, w[i + 1] - w[i]
+		if d1.Magnitude > 1e-3 and (d2.Magnitude < 1e-3 or d1.Unit:Dot(d2.Unit) < 0.9995) then out[#out + 1] = w[i] last = w[i] end
+	end
+	out[#out + 1] = w[#w]
+	return out
+end
+-- cheap fingerprint of the table: if it and the aim are unchanged, the last drawing is still right
+local function ballsHash(m)
+	local h = 0
+	for _, b in ipairs(m.state.balls) do if not b.pocketed then h += (b.id + 3) * (math.floor(b.x * 50) * 7 + math.floor(b.y * 50)) end end
+	return h
+end
+local BALLCOL = {[0] = Color3.new(1, 1, 1), [8] = Color3.fromRGB(40, 40, 40)}
+-- runs the game's own physics for a shot and draws where every ball goes; returns pots + foul
+local function drawShot(m, angle, power, col, all, L, spin)
+	local placement = m.placement
+	if not (placement and M.Sim and M.SI and M.TB) then return end
+	L.wanted = true
+	local sp = type(spin) == "table" and spin or {x = 0, y = 0}
+	local sig = string.format("%d|%d|%d|%d|%d|%s|%s", math.floor(angle * 3000), math.floor(power * 100), math.floor((sp.x or 0) * 100), math.floor((sp.y or 0) * 100), ballsHash(m), tostring(all), col and col:ToHex() or "-")
+	if L.sig == sig then return L.pots end -- nothing changed: no simulation, no redraw
+	local out = g2(function()
+		local shot = M.SI.validate({angle = angle, power = math.clamp(power, M.Config.Input.MinPowerToShoot, 1), spin = sp}, nil)
+		if not shot then return end
+		local r = M.Sim.run(m.state, shot)
+		local balls = m.state.balls
+		local paths = {}
+		local step = math.max(1, math.floor(#r.frames / 90))
+		for bi, b in ipairs(balls) do
+			if not b.pocketed then
+				local pts, moved, last = {}, false, nil
+				for fi = 1, #r.frames, step do
+					local p = r.frames[fi].positions
+					local x, y, z = p[bi * 3 - 2], p[bi * 3 - 1], p[bi * 3]
+					if x and (not last or (last[1] - x) ^ 2 + (last[2] - y) ^ 2 > 0.6) then
+						if last then moved = true end
+						pts[#pts + 1] = {x, y, z} last = pts[#pts]
+						if z and z < -1 then break end
+					end
+				end
+				local fin = r.frames[#r.frames].positions
+				if fin[bi * 3 - 2] then pts[#pts + 1] = {fin[bi * 3 - 2], fin[bi * 3 - 1], fin[bi * 3]} end
+				if moved then paths[#paths + 1] = {id = b.id, pts = pts} end
+			end
+		end
+		local pots = {}
+		for _, fb in ipairs(r.finalBalls or {}) do
+			local was for _, b in ipairs(balls) do if b.id == fb.id then was = b end end
+			if fb.pocketed and was and not was.pocketed then pots[#pots + 1] = fb.id end
+		end
+		local world = {}
+		for _, path in ipairs(paths) do
+			local w = {}
+			for _, p in ipairs(path.pts) do w[#w + 1] = M.TB.toWorld(placement, p[1], p[2], M.Config.Balls.RenderRadiusInches) end
+			world[#world + 1] = {id = path.id, w = w}
+		end
+		return {world = world, pots = pots}
+	end, 3)
+	layerBegin(L)
+	if out then
+		for _, path in ipairs(out.world) do
+			if all or path.id == 0 or #out.world <= 2 then
+				local c = col or BALLCOL[path.id] or (path.id < 8 and GOLD or BLUE)
+				drawLine(L, simplify(path.w), c, path.id == 0 and 0.1 or 0.07)
+			end
+		end
+	end
+	layerEnd(L)
+	L.sig, L.pots = out and sig or nil, out and out.pots or nil
+	return L.pots
+end
+
+----------------------------------------------------------------- session state
+local stats = {shots = 0, games = 0, wins = 0, codes = 0, gifts = 0, claims = 0, left = 0}
+H.stats = stats
+local turnKey, plan, planKey, calledKey, busyTurn, placeSeq = nil, nil, nil, nil, false, 0
+local predict = "…"
+
+local function fireMatchAction(snap, kind, extra)
+	local rem = Net:FindFirstChild("MatchAction")
+	if not (rem and snap) then return false end
+	local payload = extra and table.clone(extra) or {}
+	payload.kind = kind
+	payload.tableId = snap.id
+	payload.epoch = snap.epoch
+	payload.turnId = snap.turnId
+	rem:FireServer(payload)
+	return true
+end
+
+local function fireRemoteShot(snap, d, input)
+	local shotRem = Net:FindFirstChild("ShotFired")
+	if not (shotRem and snap and d and d.angle) then return false end
+	local minP = (M.Config and M.Config.Input and M.Config.Input.MinPowerToShoot) or 0.05
+	local pw = math.clamp(tonumber(d.power) or 0.5, minP, 1)
+	local defaultElev = M.Config and M.Config.Cue and M.Config.Cue.CueElevationDegrees
+	local elev = tonumber(d.elevation)
+	if not elev or (defaultElev and elev < defaultElev) then
+		elev = defaultElev
+	end
+	local spin = type(d.spin) == "table" and d.spin or {x = 0, y = 0}
+	if input then
+		pcall(function() input:setAngle(d.angle) end)
+	end
+	if snap.ballInHand and d.cueX and d.cueY then
+		placeSeq += 1
+		fireMatchAction(snap, "Place", {x = d.cueX, y = d.cueY, seq = placeSeq})
+		task.wait(0.15)
+	end
+	local aimRem = Net:FindFirstChild("AimUpdate")
+	if aimRem then
+		pcall(aimRem.FireServer, aimRem, snap.id, d.angle, snap.epoch, snap.turnId, pw, nil, nil, nil, elev)
+		task.wait(0.08)
+	end
+	shotRem:FireServer({
+		tableId = snap.id,
+		epoch = snap.epoch,
+		turnId = snap.turnId,
+		angle = d.angle,
+		power = pw,
+		spin = spin,
+		elevation = elev,
+		cueX = snap.ballInHand and d.cueX or nil,
+		cueY = snap.ballInHand and d.cueY or nil,
+	})
+	return true
+end
+
+-- a human-ish aim: think, swing over with easing, settle, pull back, release
+local function aimTo(input, angle)
+	local diff = (angle - input.angle + math.pi) % (2 * math.pi) - math.pi
+	local steps, last = math.random(14, 26), 0
+	for i = 1, steps do
+		local e = i / steps
+		local v = e < 0.5 and 2 * e * e or 1 - (-2 * e + 2) ^ 2 / 2
+		input:rotate(math.deg(diff * (v - last))) last = v
+		task.wait(0.035 + math.random() * 0.035)
+	end
+	input:setAngle(angle)
+end
+local function playTurn(snap, m, team, cachedPlan, cachedHash)
+	busyTurn = true
+	task.spawn(function()
+		pcall(setthreadidentity, 2)
+		pcall(function()
+			local input, targets = up(4), up(6)
+			local think = S.ThinkMin + math.random() * math.max(0, S.ThinkMax - S.ThinkMin)
+			if think > 0 then task.wait(think) end
+			if not H.alive or H.paused or not S.AutoPlay then return end
+			local curSnap, curM = match()
+			if not (curSnap and curM and curM.state) then return end
+			if curSnap.epoch ~= snap.epoch or curSnap.turnId ~= snap.turnId then return end
+			-- Recompute fresh if balls moved/settled since plan was cached
+			local d = cachedPlan
+			if not d or not d.angle or (cachedHash and ballsHash(curM) ~= cachedHash) then
+				d = decide(curSnap, curM, team)
+			end
+			if not d or not d.angle then return end
+			if S.ShootMode == "Remote (Fast)" or not input then
+				if fireRemoteShot(curSnap, d, input) then
+					stats.shots += 1
+				end
+			else
+				if curSnap.ballInHand and d.cueX and targets then
+					targets:moveTo(d.cueX, d.cueY)
+					task.wait(0.35 + math.random() * 0.3)
+					targets:commit()
+					task.wait(0.4)
+				end
+				aimTo(input, d.angle)
+				task.wait(0.35 + math.random() * 0.5)
+				local n = math.random(10, 16)
+				for i = 1, n do input:setPower(d.power * i / n) task.wait(0.045 + math.random() * 0.02) end
+				task.wait(0.1 + math.random() * 0.15)
+				input:releasePower()
+				stats.shots += 1
+			end
+		end)
+		task.wait(1.2)
+		busyTurn = false
+	end)
+end
+
+----------------------------------------------------------------- the table loop: aim help, auto play, pocket calls
+local handedOver = {}
+local PINK = Color3.fromRGB(255, 70, 200)
+local hinted, lined
+-- your real power without the game's input object: the PULL meter on screen
+local function barPower()
+	local pb = LP.PlayerGui:FindFirstChild("PoolHud")
+	pb = pb and pb:FindFirstChild("PowerBar")
+	if not pb then return end
+	local t = pb:FindFirstChild("Percent")
+	local n = t and tonumber(t.Text:match("(%d+)%s*%%"))
+	if n and n > 0 then return n / 100 end
+	local f = pb:FindFirstChild("Fill")
+	if f and f.Size.Y.Scale > 0.01 then return math.min(f.Size.Y.Scale, 1) end
+end
+local atTable = false
+local function tableTick()
+	if H.paused then return end
+	local snap, m = match()
+	atTable = snap ~= nil
+	if not snap then plan, predict = nil, "Not at a table" return end
+	local team = myTeam(snap)
+	local mine = isMyTurn(snap, team)
+	local bots = vsBots(snap, team)
+	local botsOnly = S.AutoPlayTarget == "Bots only"
+	local auto = S.AutoPlay and (not botsOnly or (bots and snap.teamSize == 1))
+	-- real player sat down while bot-only farm is on
+	if S.AutoPlay and botsOnly and team and not bots and snap.phase ~= "Waiting" and snap.phase ~= "Result" and not handedOver[snap.epoch] then
+		handedOver[snap.epoch] = true
+		if S.RealPlayer == "Leave the table" and S.AutoQueue then
+			notify("Bot farm", "A real player joined, so leaving the table (auto play is bot-only).", GOLD)
+			stats.left += 1
+			local hub = up(2)
+			if hub then g2(function() hub:action("Surrender") end) else fireMatchAction(snap, "Surrender") end
+			return
+		end
+		notify("Bot farm", "Real player at your table: auto play stays off, it's your game.", GOLD)
+	end
+	local readyPhase = (snap.phase == "Aiming" or snap.phase == "Intro" or snap.phase == "PocketChoice" or snap.phase == "Placement" or snap.phase == "Frozen")
+	local bHash = ballsHash(m)
+	local key = tostring(snap.epoch) .. ":" .. tostring(snap.turnId) .. ":" .. tostring(snap.calledPocket) .. ":" .. tostring(snap.ballInHand) .. ":" .. tostring(bHash) .. ":" .. tostring(S.Freestyle)
+	-- best shot for this turn (ONLY once balls are settled in an active aiming/choice phase!)
+	if mine and readyPhase and (S.BestShot or S.AimAssist or auto) and planKey ~= key and not busyTurn then
+		planKey = key
+		plan = decide(snap, m, team)
+	end
+	if not mine or not readyPhase then plan = nil end
+	-- the 8-ball needs a called pocket before you can shoot
+	local targets = up(6)
+	local needsCall = (targets and g2(function() return targets:canCall() end)) or (snap.phase == "PocketChoice" and mine)
+	if mine and auto and snap.calledPocket == nil and needsCall and calledKey ~= key then
+		calledKey = key
+		-- the plan's pocket, else the game's own pick for the 8-ball (best pot line, else nearest pocket)
+		local pocket = (plan and plan.called) or g2(function() return M.SF.eightPocket(m.state.geometry, m.state.balls) end)
+		if pocket then
+			if S.ShootMode == "Remote (Fast)" or not targets then
+				task.wait(0.25 + math.random() * 0.25)
+				fireMatchAction(snap, "Pocket", {pocket = pocket})
+			else
+				task.wait(0.8 + math.random())
+				g2(function() targets:call(pocket) end)
+			end
+		end
+		return
+	end
+	local can = mine and canShoot()
+	if can and auto and not busyTurn and turnKey ~= key then
+		turnKey = key
+		playTurn(snap, m, team, plan, bHash)
+	elseif can and S.AimAssist and not auto and plan and turnKey ~= key and not busyTurn then
+		turnKey = key
+		busyTurn = true
+		task.spawn(function() pcall(setthreadidentity, 2) task.wait(0.6 + math.random() * 0.6) pcall(aimTo, up(4), plan.angle) busyTurn = false end)
+	end
+	-- drawing
+	local input = up(4)
+	local ang = input and input.angle or (not FIRE and stickAngle(m))
+	local live = input and input.power or (not FIRE and barPower())
+	if can and ang and S.Guide then
+		local pw = live or S.PreviewPower / 100
+		local pots = drawShot(m, ang, pw, nil, S.GuideAll, LG)
+		if S.Predictor and pots then
+			predict = #pots > 0 and ("Pots: " .. table.concat(pots, ", ") .. " at " .. math.floor(pw * 100) .. "% power") or ("Nothing drops at " .. math.floor(pw * 100) .. "% power")
+		end
+	end
+	if can and S.BestShot and plan then
+		drawShot(m, plan.angle, plan.power, PINK, false, LB, plan.spin)
+		local want = math.floor(plan.power * 100)
+		predict = predict .. string.format("\nBest shot (%s): pull to %d%%%s", tostring(plan.kind), want, plan.called and (" · call pocket " .. plan.called) or "")
+		if hinted ~= key then hinted, lined = key, nil notify("Best shot", "Turn until your white line sits on the pink one, then pull to " .. want .. "%.", PINK) end
+		if ang then
+			local off = math.deg(math.abs((ang - plan.angle + math.pi) % (2 * math.pi) - math.pi))
+			local ok = off < 0.4
+			predict = predict .. (ok and "\nAim: lined up ✓" or string.format("\nAim: %.1f° off the pink line", off))
+			if live and live > 0.02 then predict = predict .. string.format(" · power %d%% %s", math.floor(live * 100), math.abs(live - plan.power) < 0.03 and "✓" or ("(want " .. want .. "%)")) end
+			if ok and lined ~= key then lined = key notify("Best shot", "Lined up ✓ Now pull to " .. want .. "%.", GREEN) end
+		end
+	end
+	if not can then predict = mine and "Your turn…" or "Opponent's turn" end
+end
+loop(function() return atTable and 0.25 or 1 end, function() -- 4x a second at a table, once a second in the lobby
+	LG.wanted, LB.wanted = false, false
+	pcall(tableTick)
+	for _, L in ipairs(LAYERS) do
+		if not L.wanted and L.shown > 0 then layerBegin(L) layerEnd(L) L.sig = nil end
+	end
+end)
+
+----------------------------------------------------------------- bot farm: walk to an empty 1v1 pad, rematch bots, requeue
+local nextQueue, seatedAt, resultDone, lastStreak = 0, nil, {}, attr("WinStreak", 0) or 0
+local badPad = {}
+local function freePad()
+	local zones = workspace:FindFirstChild("TableZones")
+	local r, best, bd = myRoot(), nil, math.huge
+	for _, p in ipairs(zones and zones:GetChildren() or {}) do
+		if p.Name:match("^QueuePad") and p:GetAttribute("TeamSize") == 1 and (badPad[p] or 0) < os.clock() and (p:GetAttribute("Count") or 0) == 0 and not p:GetAttribute("Occupied") then
+			local d = r and (p.Position - r.Position).Magnitude or 0
+			if d < bd then best, bd = p, d end
+		end
+	end
+	return best
+end
+loop(1, function()
+	if H.paused or not S.AutoQueue then return end
+	local hub = up(2)
+	if not hub then return end
+	local snap = up(3)
+	if snap and snap.phase == "Result" then
+		local team = myTeam(snap)
+		if not resultDone[snap.epoch] then
+			resultDone[snap.epoch] = true
+			stats.games += 1
+			task.wait(1)
+			local ws = attr("WinStreak", 0) or 0
+			if ws > lastStreak then stats.wins += 1 end
+			lastStreak = ws
+			-- the result screen waits for "Continue" before anything else happens
+			local t0 = os.clock()
+			while os.clock() - t0 < 12 do
+				local btn
+				local q = LP.PlayerGui:FindFirstChild("Continue", true)
+				if q and q:IsA("GuiButton") and q.Visible and q.AbsoluteSize.X > 0 then btn = q
+				elseif q then for _, d in ipairs(LP.PlayerGui:GetDescendants()) do if d.Name == "Continue" and d:IsA("GuiButton") and d.Visible and d.AbsoluteSize.X > 0 then btn = d break end end end
+				if btn then
+					task.wait(1 + math.random() * 1.5)
+					if getconnections then for _, sig in ipairs({btn.Activated, btn.MouseButton1Click}) do for _, c in ipairs(getconnections(sig)) do pcall(function() c:Fire() end) end end
+					else local VIM = Instance.new("VirtualInputManager") local c = btn.AbsolutePosition + btn.AbsoluteSize / 2 VIM:SendMouseButtonEvent(c.X, c.Y + 58, 0, true, game, 0) task.wait(0.05) VIM:SendMouseButtonEvent(c.X, c.Y + 58, 0, false, game, 0) end
+					break
+				end
+				task.wait(0.5)
+			end
+			task.wait(1.5 + math.random() * 2)
+			local rematch = S.AutoRematch and vsBots(snap, team)
+			g2(function() hub:action(rematch and "Rematch" or "Decline") end)
+			nextQueue = os.clock() + 5 + math.random() * 6
+		end
+		return
+	end
+	if hub.mySeat then
+		seatedAt = seatedAt or os.clock()
+		-- nobody came for a long time: try another table
+		if snap and snap.phase == "Waiting" and os.clock() - seatedAt > 75 then g2(function() hub:action("LeaveQueue") end) seatedAt = nil nextQueue = os.clock() + 3 end
+		return
+	end
+	seatedAt = nil
+	if os.clock() < nextQueue then return end
+	local pad, h = freePad(), myHum()
+	if not (pad and h) then nextQueue = os.clock() + 5 return end
+	-- a pad only seats you when you step onto it, so if you're already standing on it, step off first
+	local r = myRoot()
+	if r and ((r.Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 12 then
+		h:MoveTo(pad.Position + Vector3.new(0, 3, 14))
+		local t0 = os.clock() while os.clock() - t0 < 4 and ((myRoot().Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 13 do task.wait(0.2) end
+		task.wait(0.5)
+	end
+	h:MoveTo(pad.Position + Vector3.new(0, 3, 0))
+	local t = os.clock()
+	local lastPos, arrived = nil, false
+	while H.alive and os.clock() - t < 12 and not hub.mySeat do
+		task.wait(0.4)
+		local r = myRoot()
+		if r and ((r.Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 2.5 then arrived = true break end
+		-- snagged on a table or fence: hop and keep going
+		if r and lastPos and (r.Position - lastPos).Magnitude < 0.6 then h.Jump = true h:MoveTo(pad.Position + Vector3.new(0, 3, 0)) end
+		lastPos = r and r.Position
+	end
+	if not arrived and not hub.mySeat then badPad[pad] = os.clock() + 60 h:MoveTo(myRoot().Position) end
+	nextQueue = os.clock() + 4
+end)
+
+----------------------------------------------------------------- rewards
+local CODEFILE = "Crazy8BallHub_codes_" .. LP.UserId .. ".json"
+local codesDone = {}
+pcall(function() codesDone = Http:JSONDecode(readfile(CODEFILE)) end)
+local function reward(kind, a) local ok, r = pcall(Net.RewardRequest.InvokeServer, Net.RewardRequest, kind, a) return ok and type(r) == "table" and r or {} end
+local function item(kind, a) local ok, r = pcall(Net.ItemRequest.InvokeServer, Net.ItemRequest, kind, a) return ok and type(r) == "table" and r or {} end
+local function paid(r) local bits = {} if (r.money or 0) > 0 then bits[#bits + 1] = "$" .. short(r.money) end if (r.spins or 0) > 0 then bits[#bits + 1] = r.spins .. " spins" end if type(r.blocks) == "table" and #r.blocks > 0 then bits[#bits + 1] = #r.blocks .. " lucky blocks" end return #bits > 0 and table.concat(bits, " + ") or "claimed" end
+local playDone, nextDaily, nextIndex, nextRank, groupDone = {}, 0, 0, 0, false
+loop(15, function()
+	if H.paused or not M.Config then return end
+	local D = M.Config.Daily or {}
+	if S.AutoCodes and type(D.Codes) == "table" then
+		for code, c in pairs(D.Codes) do
+			if not codesDone[code] and not (type(c) == "table" and c.Expires and c.Expires < os.time()) then
+				local r = reward("Redeem", code)
+				if r.ok or r.reason == "Claimed" or r.reason == "Ended" or r.reason == "BadRequest" then
+					codesDone[code] = true pcall(writefile, CODEFILE, Http:JSONEncode(codesDone))
+					if r.ok then stats.codes += 1 notify("Codes", code .. " · " .. paid(r), GREEN) end
+				end
+				task.wait(1.5)
+			end
+		end
+	end
+	if S.AutoDaily and os.clock() > nextDaily then
+		nextDaily = os.clock() + 600
+		local r = reward("ClaimDaily")
+		if r.ok then stats.claims += 1 notify("Rewards", "Daily reward · " .. paid(r), GREEN) end
+		task.wait(1.5)
+	end
+	if S.AutoPlaytime and type(D.Playtime) == "table" then
+		for i in ipairs(D.Playtime) do
+			if not playDone[i] then
+				local r = reward("ClaimPlaytime", i)
+				if r.ok or r.reason == "Claimed" then playDone[i] = true end
+				if r.ok then stats.claims += 1 notify("Rewards", "Playtime gift " .. i .. " · " .. paid(r), GREEN) end
+				task.wait(1.5)
+				if not r.ok then break end -- later gifts aren't ready either
+			end
+		end
+	end
+	if S.AutoGroup and not groupDone and attr("InGroup") == true then
+		local r = reward("ClaimGroup")
+		groupDone = r.ok or r.reason == "Claimed"
+		if r.ok then notify("Rewards", "Group reward · " .. paid(r), GREEN) end
+	end
+	if S.AutoRank and os.clock() > nextRank and (attr("RankPending") == true or (attr("RankClaimed", 0) or 0) < (attr("RankIndex", 0) or 0)) then
+		nextRank = os.clock() + 30
+		Net.RankClaim:FireServer()
+	end
+	if S.AutoIndex and os.clock() > nextIndex then
+		nextIndex = os.clock() + 180
+		local r = item("ClaimIndexFinds")
+		if r.ok then stats.claims += 1 notify("Index", "Collection finds claimed", GREEN) end
+		local rar = M.Config.BlockOdds and M.Config.BlockOdds.Rarities or {}
+		for _, k in ipairs(rar) do task.wait(1.2) local r2 = item("ClaimIndexRow", k) if r2.ok then notify("Index", k .. " row claimed", GREEN) end end
+	end
+	if S.AutoSellDupes and os.clock() % 300 < 15 then item("SellDuplicates") end
+end)
+
+----------------------------------------------------------------- lucky blocks + gift drops (walks over at normal speed: teleports are flagged)
+local function walkNear(pos, dist)
+	local h, r = myHum(), myRoot()
+	if not (h and r) or up(2) and up(2).mySeat then return false end
+	h:MoveTo(pos)
+	local t = os.clock()
+	while H.alive and os.clock() - t < 8 do
+		r = myRoot()
+		if not r then return false end
+		if (r.Position - pos).Magnitude <= dist then return true end
+		task.wait(0.2)
+	end
+	return false
+end
+local gifts = {}
+task.spawn(function() for _, d in ipairs(workspace:GetDescendants()) do if d.Name == "GiftPickUp" and d:IsA("ProximityPrompt") then gifts[d] = true end end end)
+conn(workspace.DescendantAdded, function(d) if d.Name == "GiftPickUp" and d:IsA("ProximityPrompt") then gifts[d] = true end end)
+loop(1.5, function()
+	if H.paused then return end
+	if up(2) and up(2).mySeat then return end -- never while at a table
+	if S.AutoGifts then
+		for d in pairs(gifts) do
+			if not d.Parent then gifts[d] = nil
+			elseif d.Enabled then
+				local a = d.Parent
+				local pos = a:IsA("Attachment") and a.WorldPosition or a.Position
+				if walkNear(pos, math.max(4, d.MaxActivationDistance - 3)) then prompt(d) stats.gifts += 1 task.wait(1) end
+				return
+			end
+		end
+	end
+	if S.AutoOpenBlocks then
+		local live = workspace:FindFirstChild("LuckyBlocksLive")
+		for _, mdl in ipairs(live and live:GetChildren() or {}) do
+			local ready = (mdl:GetAttribute("ReadyAt") or 0) <= workspace:GetServerTimeNow()
+			local pp = mdl:FindFirstChild("LuckyOpen", true)
+			if ready and pp and pp:IsA("ProximityPrompt") and pp.Enabled then
+				local a = pp.Parent
+				if walkNear(a:IsA("Attachment") and a.WorldPosition or mdl:GetPivot().Position, math.max(4, pp.MaxActivationDistance - 2)) then prompt(pp) task.wait(1.5) end
+				return
+			end
+		end
+	end
+end)
+
+----------------------------------------------------------------- player (kept under the game's 60 studs/s movement check)
+conn(RunS.Heartbeat, function()
+	if not S.SpeedOn then return end
+	local h = myHum()
+	local v = math.min(S.WalkSpeed, 55)
+	if h and h.WalkSpeed ~= v then h.WalkSpeed = v end
+end)
+local ncParts, ncChar = {}, nil
+conn(RunS.Stepped, function()
+	if not S.Noclip then return end
+	local c = LP.Character
+	if not c then return end
+	if c ~= ncChar then -- new character: list its parts once, then follow additions
+		ncChar, ncParts = c, {}
+		for _, p in ipairs(c:GetDescendants()) do if p:IsA("BasePart") then ncParts[#ncParts + 1] = p end end
+		conn(c.DescendantAdded, function(d) if d:IsA("BasePart") then ncParts[#ncParts + 1] = d end end)
+	end
+	for i = #ncParts, 1, -1 do
+		local p = ncParts[i]
+		if p.Parent then if p.CanCollide then p.CanCollide = false end else table.remove(ncParts, i) end
+	end
+end)
+conn(UIS.JumpRequest, function() local h = myHum() if S.InfJump and h then h:ChangeState(Enum.HumanoidStateType.Jumping) end end)
+
+----------------------------------------------------------------- visuals: lucky block / gift ESP, mod alert
+local ESPF = inst("Folder", {Name = "C8HubESP"}, HUI)
+H.insts[#H.insts + 1] = ESPF
+local marks = {}
+local function mark(key, adornee, text, col)
+	local m = marks[key]
+	if not m then
+		m = {hl = inst("Highlight", {FillTransparency = 0.7, OutlineTransparency = 0.1, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop}, ESPF),
+			bb = inst("BillboardGui", {Size = UDim2.fromOffset(170, 30), StudsOffset = Vector3.new(0, 3, 0), AlwaysOnTop = true, LightInfluence = 0, MaxDistance = 800}, ESPF)}
+		m.tl = inst("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, TextStrokeTransparency = 0.4, FontFace = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold), TextSize = 13}, m.bb)
+		marks[key] = m
+	end
+	m.hl.Adornee, m.bb.Adornee = adornee, adornee
+	m.hl.FillColor, m.hl.OutlineColor, m.tl.TextColor3, m.tl.Text = col, col, col, text
+	m.seen = true
+end
+loop(1, function()
+	if not S.BlockESP and next(marks) == nil then return end
+	for _, m in pairs(marks) do m.seen = false end
+	if S.BlockESP then
+		local live = workspace:FindFirstChild("LuckyBlocksLive")
+		local now = workspace:GetServerTimeNow()
+		for _, mdl in ipairs(live and live:GetChildren() or {}) do
+			local left = (mdl:GetAttribute("ReadyAt") or 0) - now
+			mark(mdl, mdl, tostring(mdl:GetAttribute("Kind") or "Lucky block") .. (left > 0 and (" · " .. math.floor(left / 60) .. "m " .. math.floor(left % 60) .. "s") or " · READY"), left > 0 and GOLD or GREEN)
+		end
+		for _, d in ipairs(workspace:GetChildren()) do if d.Name == "GiftDrop" or d.Name == "SkyDrop" then mark(d, d, "Gift drop", GREEN) end end
+	end
+	for k, m in pairs(marks) do if not m.seen then m.hl:Destroy() m.bb:Destroy() marks[k] = nil end end
+end)
+
+local function isMod(p)
+	if not M.Config then return false end
+	local owners = M.Config.Debug and M.Config.Debug.Commands and M.Config.Debug.Commands.UserIds or {}
+	if table.find(owners, p.UserId) or (game.CreatorType == Enum.CreatorType.User and p.UserId == game.CreatorId) then return true end
+	local mods = M.Config.Mods or {}
+	local gid = mods.GroupId or (game.CreatorType == Enum.CreatorType.Group and game.CreatorId)
+	if gid then local ok, rank = pcall(p.GetRankInGroup, p, gid) return ok and rank >= (mods.GroupRank or 240) end
+	return false
+end
+local hop -- set below
+local function checkMod(p)
+	if not S.ModAlert or p == LP or not isMod(p) then return end
+	notify("Mod alert", p.DisplayName .. " (@" .. p.Name .. ") is a moderator or the owner and is in your server.", RED)
+	if S.ModLeave then S.AutoPlay, S.AutoQueue = false, false task.wait(1.5) hop("any") end
+end
+task.spawn(function() task.wait(3) for _, p in ipairs(Players:GetPlayers()) do task.spawn(checkMod, p) end end)
+conn(Players.PlayerAdded, function(p) task.wait(2) checkMod(p) end)
+
+----------------------------------------------------------------- server tools
+hop = function(mode)
+	local TP = game:GetService("TeleportService")
+	if mode == "rejoin" then notify("Server", "Rejoining…") pcall(TP.TeleportToPlaceInstance, TP, game.PlaceId, game.JobId, LP) return end
+	-- "very limited spots": 2-5 left, or 1 up to half the server when servers hold 6 or fewer
+	local max = Players.MaxPlayers
+	local lo = max <= 6 and 1 or 2
+	local hi = math.min(5, math.max(lo, math.floor(max / 2)))
+	local picks, cursor, reached = {}, nil, false
+	for _ = 1, 3 do
+		local ok, body = pcall(game.HttpGet, game, "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=" .. (mode == "small" and "Asc" or "Desc") .. "&excludeFullGames=true&limit=100" .. (cursor and ("&cursor=" .. cursor) or ""))
+		local ok2, t = pcall(Http.JSONDecode, Http, ok and body or "")
+		if not (ok2 and type(t) == "table") then break end
+		reached = true
+		for _, sv in ipairs(t.data or {}) do
+			local free = (sv.maxPlayers or 0) - (sv.playing or 0)
+			if sv.id ~= game.JobId and free > 0 and (mode ~= "full" or (free >= lo and free <= hi)) then picks[#picks + 1] = sv end
+		end
+		cursor = t.nextPageCursor
+		if #picks > 0 or not cursor then break end
+	end
+	if not reached then notify("Server", "Couldn't look up servers on this executor.") if mode ~= "full" then pcall(TP.Teleport, TP, game.PlaceId, LP) end return end
+	if #picks == 0 then notify("Server", mode == "full" and "No server with very limited spots right now. Try again in a bit." or "No other server found right now.") return end
+	if mode == "small" then table.sort(picks, function(x, y) return (x.playing or 0) < (y.playing or 0) end) end
+	local pick = mode == "small" and picks[1] or picks[math.random(#picks)]
+	notify("Server", mode == "full" and "Joining a server with very limited spots…" or mode == "small" and "Joining a small server…" or "Joining another server…")
+	if not pcall(TP.TeleportToPlaceInstance, TP, game.PlaceId, pick.id, LP) then notify("Server", "Couldn't join that server, try again.") end
+end
+
+----------------------------------------------------------------- menu (Stealth-X UI)
+local ready = false
+local saveTok = 0
+local function saveSoon() -- sliders fire a lot while dragging: write the file once they stop
+	if not ready then return end
+	saveTok += 1
+	local mine = saveTok
+	task.delay(0.6, function() if mine == saveTok then save() end end)
+end
+local function sec(tab, title, icon)
+	return tab:Section({Title = title, Icon = icon or "layers-bold", Box = true, BoxBorder = true, Opened = true})
+end
+local function toggle(s, title, key, desc, cb)
+	s:AddToggle({Title = title, Content = desc, ConfigKey = "C8B_" .. key, Default = S[key],
+		Callback = function(v) S[key] = v saveSoon() if cb then cb(v) end end})
+end
+local function slider(s, title, key, min, max, step, desc)
+	s:AddSlider({Title = title, Content = desc, ConfigKey = "C8B_" .. key, Min = min, Max = max, Default = S[key], Increment = step,
+		Callback = function(v) S[key] = v saveSoon() end})
+end
+local function choice(s, title, key, opts, desc)
+	s:AddDropdown({Title = title, Content = desc, ConfigKey = "C8B_" .. key, Options = opts, Default = S[key],
+		Callback = function(v) if type(v) == "table" then v = v[1] end if v ~= nil then S[key] = v saveSoon() end end})
+end
+local function info(s, title, text) -- returns a setter, like the old label
+	local p = s:AddParagraph({Title = title, Content = text})
+	return function(t) pcall(function() p:SetContent(t) end) end
+end
+
+local status, predInfo, farmInfo, rewInfo
+
+do -- Home
+	local T = Window:AddTab({Name = "Home", Icon = "home-2-bold"})
+	local s = sec(T, "Status", "info-square-bold")
+	status = info(s, "Session", "…")
+	s = sec(T, "About", "verified-check-bold")
+	info(s, "Crazy 8 Ball Hub", "Stealth-X · Crazy 8 Ball Hub.")
+	info(s, "Safe by design", "Every shot goes through the game's own aim and power controls (no raw shot packets), movement stays under the game's speed check, and auto play only runs against bots.")
+	s:AddButton({Title = "Unload", Content = "Stops everything and removes the menu and drawings", Icon = "archive-down-bold", Callback = function() H.Unload() end})
+end
+
+do -- Aim
+	local T = Window:AddTab({Name = "Aim", Icon = "cursor-square-bold"})
+	local s = sec(T, "Guideline")
+	toggle(s, "Long guideline", "Guide", "Your shot's full path from the game's own physics: bounces, the balls you hit and where the cue ball ends up.")
+	toggle(s, "Show every ball that moves", "GuideAll", "Off = only the cue ball and the first ball it hits.")
+	slider(s, "Preview power (%)", "PreviewPower", 5, 100, 5, "Used for the guideline before you pull back. While pulling, your real power is used.")
+	s = sec(T, "Prediction")
+	toggle(s, "Pot + foul predictor", "Predictor", "Which balls will drop with your current aim.")
+	predInfo = info(s, "Prediction", "…")
+	s = sec(T, "Best shot")
+	toggle(s, "Best shot finder", "BestShot", "The game's top bot brain picks the best shot and draws it in pink with its power.")
+	info(s, "Colours", "White = your cue ball · Yellow / blue = solids / stripes it moves · Pink = best shot. Turn until your white line sits on the pink one, then pull to the shown power.")
+	toggle(s, "Aim assist", "AimAssist", "Turns your cue onto the best shot at the start of your turn, smoothly like a hand would. You pull back and shoot yourself.")
+end
+
+do -- Farm
+	local T = Window:AddTab({Name = "Farm", Icon = "widget-5-bold-duotone"})
+	local s = sec(T, "Auto play")
+	toggle(s, "Auto play (auto shoot)", "AutoPlay", "Automatically plays your turn: ball-in-hand placement, 8-ball pocket call, aim, and shoot.")
+	choice(s, "Target matches", "AutoPlayTarget", {"All (Bots + PvP)", "Bots only"}, "All = works in PvP, 2v2, and bot matches. Bots only = stops when a real player joins.")
+	choice(s, "Shoot method", "ShootMode", {"Remote (Fast)", "Legit (Cue UI)"}, "Remote = fires ShotFired & MatchAction directly (works on any executor). Legit = drags cue UI smoothly.")
+	toggle(s, "Freestyle mode (trick shots)", "Freestyle", "Prioritizes verified bank, combo, kick, and spin trick shots before straight pots.")
+	choice(s, "Brain", "Brain", {"Reyes (best)", "Grandmaster", "Master", "Diamond"}, "Reyes (best) uses zero-noise physics verification. Lower tiers keep human-like misses.")
+	choice(s, "Think level", "Think", {"Low", "Medium", "Max", "Ultra"}, "How hard Reyes searches for hard shots. Low ~3s (no spin), Medium ~6s, Max ~8s, Ultra ~11s (can lag, may eat into your turn timer). Takes effect on the next turn.")
+	slider(s, "Think time min (s)", "ThinkMin", 0, 10, 0.5)
+	slider(s, "Think time max (s)", "ThinkMax", 0, 15, 0.5)
+	s = sec(T, "Bot farm")
+	toggle(s, "Auto queue", "AutoQueue", "Walks to an empty 1v1 table and waits. Lobby bots usually sit down within seconds.")
+	choice(s, "If a real player joins", "RealPlayer", {"Leave the table", "Let me play"}, "Leave = surrender and find another table (costs your win streak).")
+	toggle(s, "Auto rematch bots", "AutoRematch")
+	farmInfo = info(s, "Session", "…")
+end
+
+do -- Rewards
+	local T = Window:AddTab({Name = "Rewards", Icon = "star-bold"})
+	local s = sec(T, "Claims")
+	toggle(s, "Auto redeem codes", "AutoCodes", "Every code the game knows (WELCOME, 8BALL, FREESPINS…), once.")
+	toggle(s, "Auto daily reward", "AutoDaily")
+	toggle(s, "Auto playtime gifts", "AutoPlaytime")
+	toggle(s, "Auto rank rewards", "AutoRank")
+	toggle(s, "Auto collection index", "AutoIndex")
+	toggle(s, "Auto group reward", "AutoGroup", "Only when you're in the game's group.")
+	s = sec(T, "Inventory")
+	toggle(s, "Auto sell duplicate cues", "AutoSellDupes", "Sells copies you already own for money. Off by default: you might want them for trading.")
+	rewInfo = info(s, "Session", "…")
+end
+
+do -- Lucky
+	local T = Window:AddTab({Name = "Lucky", Icon = "verified-check-bold"})
+	local s = sec(T, "Drops")
+	toggle(s, "Auto pick up gift drops", "AutoGifts", "Walks over to gift and sky drops and grabs them (never while you're at a table).")
+	s = sec(T, "Lucky blocks")
+	toggle(s, "Auto open ready blocks", "AutoOpenBlocks", "Walks to your placed lucky blocks once their timer is done and opens them.")
+	toggle(s, "Lucky block + drop ESP", "BlockESP", "Timers on placed blocks, gift drops through walls.")
+end
+
+do -- Player
+	local T = Window:AddTab({Name = "Player", Icon = "square-transfer-horizontal-bold"})
+	local s = sec(T, "Movement")
+	toggle(s, "Walk speed", "SpeedOn", "Capped at 55: the game flags anything over 60 studs/s.")
+	slider(s, "Speed", "WalkSpeed", 16, 55, 1)
+	toggle(s, "Infinite jump", "InfJump")
+	toggle(s, "Noclip", "Noclip")
+end
+
+do -- Visuals
+	local T = Window:AddTab({Name = "Visuals", Icon = "layers-bold"})
+	local s = sec(T, "Alerts")
+	toggle(s, "Mod alert", "ModAlert", "Warns when a moderator (group rank 240+) or the owner is in your server.")
+	toggle(s, "Leave when a mod joins", "ModLeave", "Stops the farm and hops to another server.")
+	s = sec(T, "Panel")
+	toggle(s, "Stat tracker", "Panel", "Small draggable panel: money/h, games, wins, rank, FPS and ping.")
+end
+
+do -- Extras
+	local T = Window:AddTab({Name = "Extras", Icon = "hamburger-menu-bold"})
+	local s = sec(T, "General")
+	toggle(s, "Anti-AFK", "AntiAFK", "Stops Roblox from kicking you for being idle.")
+	toggle(s, "Notifications", "Notify")
+	toggle(s, "Reload the hub after teleports", "ReloadTP", (not queue_on_teleport) and "Doesn't work on this executor: put the hub in your executor's autoexec folder." or nil)
+	s = sec(T, "Performance")
+	toggle(s, "Turn off 3D rendering", "No3D", "Black screen and much less GPU, for AFK grinding.")
+	s = sec(T, "Server")
+	s:AddButton({Title = "Rejoin", Callback = function() hop("rejoin") end})
+	s:AddButton({Title = "Server hop", Callback = function() hop("any") end})
+	s:AddButton({Title = "Join a small server", Callback = function() hop("small") end})
+	s:AddButton({Title = "Join a full server", Content = "A server with very limited spots left", Callback = function() hop("full") end})
+	s = sec(T, "Interface", "pallete-2-bold")
+	s:AddDropdown({Title = "Theme", Content = "Switch the menu colours live.", ConfigKey = "C8B_Theme",
+		Options = {"Dark", "Light", "Rose", "Ocean", "Emerald"}, Default = "Dark",
+		Callback = function(v) if type(v) == "table" then v = v[1] end if v and type(Window.SetTheme) == "function" then pcall(function() Window:SetTheme(v) end) end end})
+	s:AddKeybind({Title = "Menu key", Content = "Show / hide the menu.", ConfigKey = "C8B_MenuKey", Default = Enum.KeyCode.RightShift,
+		Callback = function(key) if typeof(key) == "EnumItem" and type(Window.SetToggleKey) == "function" then pcall(function() Window:SetToggleKey(key) end) end end})
+end
+ready = true
+save()
+
+
+----------------------------------------------------------------- extras
+do
+	conn(LP.Idled, function()
+		if not S.AntiAFK then return end
+		local VU = game:GetService("VirtualUser")
+		VU:CaptureController() VU:ClickButton2(Vector2.new())
+	end)
+	if queue_on_teleport then
+		pcall(queue_on_teleport, [[if not game:IsLoaded() then game.Loaded:Wait() end task.wait(3)
+local ok, cfg = pcall(function() return game:GetService("HttpService"):JSONDecode(readfile("Crazy8BallHub.json")) end)
+if (not ok or cfg.ReloadTP ~= false) and isfile("Crazy8BallHub.lua") then local f, e = loadstring(readfile("Crazy8BallHub.lua")) if f then f() else warn(e) end end]])
+	end
+	local r3d
+	loop(1, function() if S.No3D ~= r3d then r3d = S.No3D pcall(RunS.Set3dRenderingEnabled, RunS, not r3d) end end)
+end
+
+----------------------------------------------------------------- stat tracker panel + status
+local panel = inst("Frame", {Size = UDim2.fromOffset(260, 96), Position = UDim2.new(0, 16, 0.5, -48), BackgroundColor3 = C.bg, BackgroundTransparency = 0.15, BorderSizePixel = 0, Active = true}, Gui)
+inst("UICorner", {CornerRadius = UDim.new(0, 12)}, panel)
+inst("UIStroke", {Color = C.stroke, Transparency = 0.3}, panel)
+local pl = inst("TextLabel", {Size = UDim2.new(1, -24, 1, -16), Position = UDim2.fromOffset(12, 8), BackgroundTransparency = 1, TextColor3 = C.text, RichText = true,
+	TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, FontFace = Font.new("rbxasset://fonts/families/Montserrat.json"), TextSize = 13, LineHeight = 1.15}, panel)
+do -- drag
+	local drag, start, from
+	conn(panel.InputBegan, function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag, start, from = true, i.Position, panel.Position end end)
+	conn(UIS.InputChanged, function(i) if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then local d = i.Position - start panel.Position = UDim2.new(from.X.Scale, from.X.Offset + d.X, from.Y.Scale, from.Y.Offset + d.Y) end end)
+	conn(UIS.InputEnded, function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end end)
+end
+conn(UIS.InputBegan, function(i, gp)
+	if gp then return end
+	if i.KeyCode == Enum.KeyCode.F6 then H.paused = not H.paused notify("Crazy 8 Ball Hub", H.paused and "Paused · F6 to resume" or "Resumed", C.clay) end
+end)
+local frames = 0
+conn(RunS.RenderStepped, function() frames += 1 end)
+local money0, t0 = nil, os.clock()
+loop(1, function()
+	local fps = frames frames = 0
+	local money = tonumber(attr("Money", 0)) or 0
+	money0 = money0 or money
+	local k = 3600 / math.max(60, os.clock() - t0)
+	local hex = "#" .. C.clay:ToHex()
+	panel.Visible = S.Panel
+	panel.BackgroundColor3, pl.TextColor3 = C.bg, C.text
+	if S.Panel then pl.Text = string.format("<b><font color=\"%s\">Crazy 8 Ball Hub</font></b>\nMoney %s/h · Games %d · Wins %d\n%s · streak %d\n%d FPS · %d ms", hex, short((money - money0) * k), stats.games, stats.wins,
+		tostring(attr("RankTag", attr("RankTier", "?"))), attr("WinStreak", 0) or 0, fps, math.floor(LP:GetNetworkPing() * 1000)) end
+	local snap = match()
+	local team = myTeam(snap)
+	status(string.format("<b>$%s</b> · %s · %s XP · streak %d\n%s%s", short(money), tostring(attr("RankTag", attr("RankTier", "?"))), tostring(attr("RankXp", 0)), attr("WinStreak", 0) or 0,
+		snap and (vsBots(snap, team) and "At a table vs a bot" or "At a table vs a real player") or "In the lobby", H.paused and "\n<b>Paused</b> (F6)" or ""))
+	predInfo(FIRE and predict or (predict .. "\nAuto play and aim assist need a stronger executor; guideline, predictor and best shot still work."))
+	farmInfo(string.format((FIRE and "" or "Auto play needs a stronger executor (auto queue and rematch still work).\n") .. "This session: %d shots · %d games · %d wins · left %d tables with real players", stats.shots, stats.games, stats.wins, stats.left))
+	rewInfo(string.format("This session: %d codes · %d claims · %d gift drops", stats.codes, stats.claims, stats.gifts))
+end)
+
+function H.Unload()
+	if H.unloading then return end
+	H.unloading = true
+	H.alive = false
+	pcall(RunS.Set3dRenderingEnabled, RunS, true)
+	for _, c in ipairs(H.conns) do pcall(c.Disconnect, c) end
+	for _, i in ipairs(H.insts) do pcall(i.Destroy, i) end
+	if H.Window then pcall(function() H.Window:Destroy() end) end
+	if G.HC8 == H then G.HC8 = nil end
+end
+notify("Crazy 8 Ball Hub", UIS.KeyboardEnabled and "Ready · RightShift menu · F6 pause" or "Ready · tap the floating icon", C.clay)
+print("[Crazy 8 Ball Hub] Stealth-X")
+
+end
+HubBody()
