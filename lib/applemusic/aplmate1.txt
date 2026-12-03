@@ -1151,86 +1151,131 @@ loop(function() return atTable and 0.25 or 1 end, function() -- 4x a second at a
 	end
 end)
 
------------------------------------------------------------------ bot farm: walk to an empty 1v1 pad, rematch bots, requeue
+----------------------------------------------------------------- auto rematch (PvP + bots) & fast auto queue
 local nextQueue, seatedAt, resultDone, lastStreak = 0, nil, {}, attr("WinStreak", 0) or 0
 local badPad = {}
+local queueState = {botAskedAt = 0, rematchEpoch = nil, rematchAt = 0}
+local function sendTableAction(hub, snap, kind)
+	if hub then
+		g2(function() hub:action(kind) end)
+	elseif snap then
+		fireMatchAction(snap, kind)
+	end
+end
 local function freePad()
 	local zones = workspace:FindFirstChild("TableZones")
-	local r, best, bd = myRoot(), nil, math.huge
+	local r = myRoot()
+	local botsOnly = S.AutoPlayTarget == "Bots only"
+	local waitPad, waitDist = nil, math.huge
+	local emptyPad, emptyDist = nil, math.huge
 	for _, p in ipairs(zones and zones:GetChildren() or {}) do
-		if p.Name:match("^QueuePad") and p:GetAttribute("TeamSize") == 1 and (badPad[p] or 0) < os.clock() and (p:GetAttribute("Count") or 0) == 0 and not p:GetAttribute("Occupied") then
+		if p.Name:match("^QueuePad") and p:GetAttribute("TeamSize") == 1 and (badPad[p] or 0) < os.clock() and not p:GetAttribute("Occupied") then
+			local cnt = p:GetAttribute("Count") or 0
 			local d = r and (p.Position - r.Position).Magnitude or 0
-			if d < bd then best, bd = p, d end
+			if not botsOnly and cnt == 1 then
+				if d < waitDist then waitPad, waitDist = p, d end
+			elseif cnt == 0 then
+				if d < emptyDist then emptyPad, emptyDist = p, d end
+			end
 		end
 	end
-	return best
+	return waitPad or emptyPad
 end
-loop(1, function()
-	if H.paused or not S.AutoQueue then return end
+loop(0.5, function()
+	if H.paused or not (S.AutoQueue or S.AutoRematch) then return end
 	local hub = up(2)
-	if not hub then return end
-	local snap = up(3)
+	local snap = match()
+	if not snap and hub then snap = up(3) end
 	if snap and snap.phase == "Result" then
 		local team = myTeam(snap)
 		if not resultDone[snap.epoch] then
 			resultDone[snap.epoch] = true
 			stats.games += 1
-			task.wait(1)
+			task.wait(0.35)
 			local ws = attr("WinStreak", 0) or 0
 			if ws > lastStreak then stats.wins += 1 end
 			lastStreak = ws
-			-- the result screen waits for "Continue" before anything else happens
+			-- click "Continue" quickly when the result screen shows it
 			local t0 = os.clock()
-			while os.clock() - t0 < 12 do
+			while H.alive and os.clock() - t0 < 6 do
 				local btn
 				local q = LP.PlayerGui:FindFirstChild("Continue", true)
 				if q and q:IsA("GuiButton") and q.Visible and q.AbsoluteSize.X > 0 then btn = q
 				elseif q then for _, d in ipairs(LP.PlayerGui:GetDescendants()) do if d.Name == "Continue" and d:IsA("GuiButton") and d.Visible and d.AbsoluteSize.X > 0 then btn = d break end end end
 				if btn then
-					task.wait(1 + math.random() * 1.5)
+					task.wait(0.25 + math.random() * 0.2)
 					if getconnections then for _, sig in ipairs({btn.Activated, btn.MouseButton1Click}) do for _, c in ipairs(getconnections(sig)) do pcall(function() c:Fire() end) end end
 					else local VIM = Instance.new("VirtualInputManager") local c = btn.AbsolutePosition + btn.AbsoluteSize / 2 VIM:SendMouseButtonEvent(c.X, c.Y + 58, 0, true, game, 0) task.wait(0.05) VIM:SendMouseButtonEvent(c.X, c.Y + 58, 0, false, game, 0) end
 					break
 				end
-				task.wait(0.5)
+				task.wait(0.2)
 			end
-			task.wait(1.5 + math.random() * 2)
-			local rematch = S.AutoRematch and vsBots(snap, team)
-			g2(function() hub:action(rematch and "Rematch" or "Decline") end)
-			nextQueue = os.clock() + 5 + math.random() * 6
+			task.wait(0.35 + math.random() * 0.25)
+			local botsOnly = S.AutoPlayTarget == "Bots only"
+			local rematch = S.AutoRematch and (not botsOnly or vsBots(snap, team))
+			if rematch then
+				sendTableAction(hub, snap, "Rematch")
+				queueState.rematchEpoch = snap.epoch
+				queueState.rematchAt = os.clock()
+			elseif S.AutoQueue then
+				sendTableAction(hub, snap, "Decline")
+				queueState.rematchEpoch = nil
+			end
+			nextQueue = os.clock() + 1.5 + math.random()
+		elseif S.AutoQueue and queueState.rematchEpoch == snap.epoch and (os.clock() - queueState.rematchAt) > 9 then
+			-- opponent didn't accept rematch in time: decline and find a new match immediately
+			queueState.rematchEpoch = nil
+			sendTableAction(hub, snap, "Decline")
+			nextQueue = os.clock() + 1
 		end
 		return
 	end
-	if hub.mySeat then
+	queueState.rematchEpoch = nil
+	if not S.AutoQueue then return end
+	local seated = (hub and hub.mySeat ~= nil) or (snap ~= nil and myTeam(snap) ~= nil)
+	if seated then
 		seatedAt = seatedAt or os.clock()
-		-- nobody came for a long time: try another table
-		if snap and snap.phase == "Waiting" and os.clock() - seatedAt > 75 then g2(function() hub:action("LeaveQueue") end) seatedAt = nil nextQueue = os.clock() + 3 end
+		local waited = os.clock() - seatedAt
+		if snap and snap.phase == "Waiting" then
+			-- after 4s of waiting alone, summon a bot right away via QueueBot remote
+			if waited >= 4 and (os.clock() - queueState.botAskedAt) >= 6 then
+				queueState.botAskedAt = os.clock()
+				local qb = Net:FindFirstChild("QueueBot")
+				if qb then pcall(qb.FireServer, qb) end
+			end
+			-- if still stuck waiting after 16s, leave and try another table
+			if waited > 16 then
+				sendTableAction(hub, snap, "LeaveQueue")
+				seatedAt = nil
+				nextQueue = os.clock() + 1
+			end
+		end
 		return
 	end
 	seatedAt = nil
 	if os.clock() < nextQueue then return end
 	local pad, h = freePad(), myHum()
-	if not (pad and h) then nextQueue = os.clock() + 5 return end
+	if not (pad and h) then nextQueue = os.clock() + 2 return end
 	-- a pad only seats you when you step onto it, so if you're already standing on it, step off first
 	local r = myRoot()
-	if r and ((r.Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 12 then
-		h:MoveTo(pad.Position + Vector3.new(0, 3, 14))
-		local t0 = os.clock() while os.clock() - t0 < 4 and ((myRoot().Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 13 do task.wait(0.2) end
-		task.wait(0.5)
+	if r and ((r.Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 10 then
+		h:MoveTo(pad.Position + Vector3.new(0, 3, 12))
+		local t0 = os.clock() while H.alive and os.clock() - t0 < 2.2 and myRoot() and ((myRoot().Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 11 do task.wait(0.15) end
+		task.wait(0.2)
 	end
 	h:MoveTo(pad.Position + Vector3.new(0, 3, 0))
 	local t = os.clock()
 	local lastPos, arrived = nil, false
-	while H.alive and os.clock() - t < 12 and not hub.mySeat do
-		task.wait(0.4)
-		local r = myRoot()
-		if r and ((r.Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 2.5 then arrived = true break end
+	while H.alive and os.clock() - t < 10 and not ((hub and hub.mySeat ~= nil) or (match() ~= nil and myTeam(match()) ~= nil)) do
+		task.wait(0.25)
+		local r2 = myRoot()
+		if r2 and ((r2.Position - pad.Position) * Vector3.new(1, 0, 1)).Magnitude < 2.5 then arrived = true break end
 		-- snagged on a table or fence: hop and keep going
-		if r and lastPos and (r.Position - lastPos).Magnitude < 0.6 then h.Jump = true h:MoveTo(pad.Position + Vector3.new(0, 3, 0)) end
-		lastPos = r and r.Position
+		if r2 and lastPos and (r2.Position - lastPos).Magnitude < 0.6 then h.Jump = true h:MoveTo(pad.Position + Vector3.new(0, 3, 0)) end
+		lastPos = r2 and r2.Position
 	end
-	if not arrived and not hub.mySeat then badPad[pad] = os.clock() + 60 h:MoveTo(myRoot().Position) end
-	nextQueue = os.clock() + 4
+	if not arrived and not (hub and hub.mySeat) then badPad[pad] = os.clock() + 20 if myRoot() then h:MoveTo(myRoot().Position) end end
+	nextQueue = os.clock() + 1.5
 end)
 
 ----------------------------------------------------------------- rewards
@@ -1506,10 +1551,10 @@ do -- Farm
 	choice(s, "Think level", "Think", {"Low", "Medium", "Max", "Ultra"}, "How hard Reyes searches for hard shots. Low ~3s (no spin), Medium ~6s, Max ~8s, Ultra ~11s (can lag, may eat into your turn timer). Takes effect on the next turn.")
 	slider(s, "Think time min (s)", "ThinkMin", 0, 10, 0.5)
 	slider(s, "Think time max (s)", "ThinkMax", 0, 15, 0.5)
-	s = sec(T, "Bot farm")
-	toggle(s, "Auto queue", "AutoQueue", "Walks to an empty 1v1 table and waits. Lobby bots usually sit down within seconds.")
-	choice(s, "If a real player joins", "RealPlayer", {"Leave the table", "Let me play"}, "Leave = surrender and find another table (costs your win streak).")
-	toggle(s, "Auto rematch bots", "AutoRematch")
+	s = sec(T, "Match & queue")
+	toggle(s, "Auto queue", "AutoQueue", "Walks to a 1v1 table (joins waiting players first, or summons a bot after 4s if empty).")
+	choice(s, "If a real player joins", "RealPlayer", {"Leave the table", "Let me play"}, "Only applies when Target matches is Bots only. Leave = surrender and find another table.")
+	toggle(s, "Auto rematch", "AutoRematch", "Automatically clicks Continue and sends Rematch after matches (PvP & bots, or bots-only if Target matches is Bots only).")
 	farmInfo = info(s, "Session", "…")
 end
 
